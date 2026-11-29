@@ -8,12 +8,12 @@ This repository is a port of ULTRA to Rust. The original, written in C++, is at 
 
 The repository holds two tools:
 - **`ultra`**, the port of ULTRA described above.
-- **`ultrafast`**, a faster hybrid for whole genomes. It finds tandem arrays of any period with FasTAN and runs ULTRA alongside it for short periods (up to 20 by default), then merges the two into ULTRA's JSON output. See [ultrafast](#ultrafast-a-fastan--ultra-hybrid) below.
+- **`ultrafast`**, a faster hybrid for whole genomes. It finds tandem arrays of any period with FasTAN and runs ULTRA alongside it for short periods (up to 50 by default), then merges the two into ULTRA's JSON output. See [ultrafast](#ultrafast-a-fastan--ultra-hybrid) below.
 
 ## Installing
 You can download `ultra` and `ultrafast` already built, or build them yourself, which requires [Rust and Cargo](https://www.rust-lang.org/tools/install). We built and tested this port with Rust 1.94.
 
-`ultra` is on crates.io; `ultrafast` comes with the downloads or is built from this repository.
+Both are in the `ultra-repeats` crate on crates.io. Releases up to 0.3.0 hold `ultra` only; for those, `ultrafast` comes with the downloads or is built from this repository.
 
 ### Prebuilt downloads
 Each [release](https://github.com/TravisWheelerLab/ultra-rs/releases/latest) has a table of downloads for Linux, macOS and Windows. Download the one for your machine and unpack it. The folder holds `ultra` and `ultrafast`; copy them to a folder on your `PATH`. You do not need Rust. The Linux programs need glibc 2.17 or newer. We run the Windows programs on one example file when we make a release and have not tested them further.
@@ -23,7 +23,7 @@ ULTRA is on crates.io as [`ultra-repeats`](https://crates.io/crates/ultra-repeat
 ```
 cargo install ultra-repeats
 ```
-The crate is called `ultra-repeats`, but the command it installs is `ultra`. The crate called `ultra` on crates.io is an unrelated project.
+The crate is called `ultra-repeats`, but the commands it installs are `ultra` and, in releases after 0.3.0, `ultrafast`. The crate called `ultra` on crates.io is an unrelated project.
 
 To update to a newer release, run the same command again. To remove ULTRA, run `cargo uninstall ultra-repeats`.
 
@@ -31,15 +31,13 @@ To update to a newer release, run the same command again. To remove ULTRA, run `
 ```
 git clone https://github.com/TravisWheelerLab/ultra-rs
 cd ultra-rs
-cargo install --path .             # ultra
-cargo install --path ultrafast     # ultrafast
+cargo install --path .             # ultra and ultrafast
 ```
-To build without installing, run `cargo build --release` in place of the install commands. It builds both tools, and Cargo writes the executables to `target/release/ultra` and `target/release/ultrafast`.
+To build without installing, run `cargo build --release` in place of the install command. It builds both tools, and Cargo writes the executables to `target/release/ultra` and `target/release/ultrafast`.
 
-To install the current state of this repository without keeping a clone, name the package to install:
+To install the current state of this repository without keeping a clone, run:
 ```
-cargo install --git https://github.com/TravisWheelerLab/ultra-rs ultra-repeats   # ultra
-cargo install --git https://github.com/TravisWheelerLab/ultra-rs ultrafast       # ultrafast
+cargo install --git https://github.com/TravisWheelerLab/ultra-rs ultra-repeats   # ultra and ultrafast
 ```
 
 ### Running
@@ -245,7 +243,7 @@ Here `examples/tune_file` tests different repeat periods (`-p <repeat period>`),
 ## ultrafast: a FasTAN + ULTRA hybrid
 `ultrafast` combines two finders:
 - **FasTAN** (a Rust port of Gene Myers' tandem-array finder) finds arrays of any period quickly.
-- **ULTRA** runs in the same process at periods up to 20, where its sensitivity matters most and its cost is lowest.
+- **ULTRA** runs in the same process at periods up to 50 (`-p`), where its sensitivity matters most and its cost is lowest.
 
 Where they overlap, a FasTAN call with a period up to ULTRA's limit gives way to ULTRA's calls; a longer-period FasTAN call is kept when it scores better under ULTRA's model than the ULTRA calls it overlaps, and it replaces those it outscores. FasTAN's arrays get a consensus unit and per-base score deltas on ULTRA's scale. The output is ULTRA's JSON format (`--json --show_delta`), so it can be used wherever that is, e.g. as RepeatMasker Aurora's tandem-repeat input.
 
@@ -255,10 +253,10 @@ Results on the release paper's benchmark genomes (periods up to 500):
 - about 4% of ultra's CPU time
 
 ```
-ultrafast -t 16 -o genome.json genome.fa     # ULTRA at periods <= 20 plus FasTAN
+ultrafast -t 16 -o genome.json genome.fa     # ULTRA at periods <= 50 plus FasTAN
 ultrafast -p 0 genome.fa > fastan_only.json  # FasTAN only
 ```
-It is also a Rust library (`ultrafast::hybrid`). [`ultrafast/README.md`](ultrafast/README.md) covers its options, library use and benchmarks.
+It is also part of the Rust library (`ultra_repeats::ultrafast::hybrid`). [`docs/ultrafast.md`](docs/ultrafast.md) covers its options, library use and benchmarks. The FasTAN port keeps Gene Myers' licence notice, which is in [`LICENSE-FASTAN`](LICENSE-FASTAN).
 
 ## Citing
 ```

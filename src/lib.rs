@@ -1,7 +1,8 @@
 //! Rust port of ULTRA (ULTRA Locates Tandemly Repetitive Areas).
 //!
 //! Upstream: <https://github.com/TravisWheelerLab/ULTRA>. Each module
-//! corresponds to one C++ translation unit of the same name.
+//! corresponds to one C++ translation unit of the same name, except
+//! [`ultrafast`], the FasTAN and ULTRA hybrid behind the `ultrafast` command.
 
 pub mod bpaf;
 pub mod cli;
@@ -14,6 +15,7 @@ pub mod sequence_window;
 pub mod std_sort;
 pub mod symbol;
 pub mod ultra;
+pub mod ultrafast;
 pub mod umatrix;
 pub mod umodel;
 pub mod umodel_driver;

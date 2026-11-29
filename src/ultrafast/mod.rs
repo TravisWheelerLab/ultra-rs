@@ -1,10 +1,11 @@
-//! ultrafast: a hybrid tandem-repeat annotator. FasTAN (a Rust port of Gene
-//! Myers' tandem-array finder) finds arrays of any period quickly; ULTRA (this
-//! repository's library) is run at a short maximum period alongside it; the two
+//! ultrafast: a hybrid tandem-repeat annotator, the library behind the
+//! `ultrafast` command. FasTAN (a Rust port of Gene Myers' tandem-array finder)
+//! finds arrays of any period quickly; ULTRA (the rest of this crate) is run at a short maximum period alongside it; the two
 //! call sets are merged and written as ULTRA's JSON, with per-base score deltas.
 //! FasTAN arrays get a TRF-style iterative consensus unit (`consensus.rs`).
 //!
 //! ```no_run
+//! use ultra_repeats::ultrafast;
 //! let recs = ultrafast::read_fasta("genome.fa").unwrap();
 //! let calls = ultrafast::annotate(&recs, &ultrafast::Options { consensus: true, ..Default::default() });
 //! ```
@@ -233,14 +234,14 @@ pub fn read_ultra_json(path: &str) -> anyhow::Result<Vec<UltraRecord>> {
 /// fields do not depend on it.
 struct Collect(std::sync::Arc<std::sync::Mutex<Vec<UltraRecord>>>);
 
-impl ultra_repeats::writers::RepeatFileWriter for Collect {
+impl crate::writers::RepeatFileWriter for Collect {
     fn write_repeat(
         &mut self,
-        _settings: &ultra_repeats::cli::Settings,
-        r: &ultra_repeats::repeat::RepeatRegion,
+        _settings: &crate::cli::Settings,
+        r: &crate::repeat::RepeatRegion,
         _out: &mut dyn std::io::Write,
     ) -> std::io::Result<()> {
-        use ultra_repeats::writers::{to_string_f32, JSONFileWriter};
+        use crate::writers::{to_string_f32, JSONFileWriter};
         let num = |x: f32| to_string_f32(x).parse::<f64>().unwrap_or(f64::NAN);
         let upto_nul = |b: &[u8]| String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(b)).into_owned();
         let len = r.repeat_length as usize;
@@ -279,7 +280,7 @@ impl ultra_repeats::writers::RepeatFileWriter for Collect {
 /// taken from this repository's library in memory (no files are written and
 /// nothing is printed but the warning described at `Collect`).
 pub fn run_ultra(input: &str, period: usize, threads: usize) -> anyhow::Result<Vec<UltraRecord>> {
-    use ultra_repeats::{cli::Settings, ultra::Ultra};
+    use crate::{cli::Settings, ultra::Ultra};
     // ULTRA exits the process on an unreadable file; fail here with a message instead
     std::fs::File::open(input).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
     // The path is set directly, not passed through ULTRA's command-line rules
@@ -349,12 +350,12 @@ pub struct UltraRecord {
     /// did not split. BPAF output writes this alignment, so the record's Score describes
     /// the alignment stored with it. Its own `score` field is not set.
     #[serde(skip)]
-    pub scored_alignment: Option<ultra_repeats::wrap_align::Alignment>,
+    pub scored_alignment: Option<crate::wrap_align::Alignment>,
 }
 
 /// A scoring path as the alignment type BPAF output takes.
-fn to_alignment(ops: &[deltas::Op], period: usize) -> ultra_repeats::wrap_align::Alignment {
-    use ultra_repeats::wrap_align::{Alignment, Op};
+fn to_alignment(ops: &[deltas::Op], period: usize) -> crate::wrap_align::Alignment {
+    use crate::wrap_align::{Alignment, Op};
     let phase = ops.iter().find_map(|o| match o {
         deltas::Op::M(c) | deltas::Op::D(c) => Some(*c as usize),
         deltas::Op::I => None,
@@ -385,20 +386,20 @@ impl UltraRecord {
     /// The call aligned to its consensus, one part per sub-repeat (or one
     /// for the whole call): the alignment its Score was computed along when
     /// ultrafast scored the call (`scored_alignment`), else as `ultra` aligns
-    /// its repeats, see [`ultra_repeats::wrap_align::align_parts`]. `seq` is the whole
+    /// its repeats, see [`crate::wrap_align::align_parts`]. `seq` is the whole
     /// sequence the call is on; the call is clipped to it.
-    pub fn consensus_alignment(&self, seq: &[u8]) -> Vec<ultra_repeats::wrap_align::Part> {
+    pub fn consensus_alignment(&self, seq: &[u8]) -> Vec<crate::wrap_align::Part> {
         let start = self.start.min(seq.len());
         let end = self.start.saturating_add(self.length).min(seq.len());
         if let Some(a) = self.scored_alignment.as_ref().filter(|a| self.sub_repeats.is_empty() && a.bases() == (end - start) as u64) {
-            return vec![ultra_repeats::wrap_align::Part { start: 0, end: end - start, consensus: self.consensus.as_bytes().to_vec(), alignment: a.clone() }];
+            return vec![crate::wrap_align::Part { start: 0, end: end - start, consensus: self.consensus.as_bytes().to_vec(), alignment: a.clone() }];
         }
         let parts: Vec<(usize, &[u8])> = if self.sub_repeats.is_empty() {
             vec![(0, self.consensus.as_bytes())]
         } else {
             self.sub_repeats.iter().map(|s| (s.start, s.consensus.as_bytes())).collect()
         };
-        ultra_repeats::wrap_align::align_parts(&seq[start..end], &parts)
+        crate::wrap_align::align_parts(&seq[start..end], &parts)
     }
 }
 
@@ -618,7 +619,7 @@ const JOIN_MAX_COST: i64 = 20;
 /// in phase costs little or nothing; unrelated sequence costs about a point a base, and
 /// a second piece out of phase with the first costs its indels.
 fn bridge_cost(seq: &[u8], a_start: usize, a_end: usize, b_start: usize, b_end: usize, unit: &[u8]) -> i64 {
-    use ultra_repeats::wrap_align::{align_bytes, ULTRA_SCORES};
+    use crate::wrap_align::{align_bytes, ULTRA_SCORES};
     let w = (5 * unit.len()).max(60);
     let t0 = a_end.saturating_sub(w).max(a_start);
     let h1 = (b_start + w).min(b_end);
@@ -1058,7 +1059,7 @@ impl Default for HybridOptions {
 
 /// The BPAF scoring-system name of a Score on ULTRA's scale (bits); a call scored
 /// with a TE matrix carries the matrix's name instead.
-pub const BPAF_ULTRA_SCORING: &str = ultra_repeats::writers::bpaf::ULTRA_SCORING;
+pub const BPAF_ULTRA_SCORING: &str = crate::writers::bpaf::ULTRA_SCORING;
 
 /// Result of [`hybrid`].
 pub struct Hybrid {
@@ -1088,11 +1089,11 @@ impl Hybrid {
 
     /// The merged calls as BPAF: each call aligned to its consensus unit, one
     /// record per call or per sub-repeat, with the call's Score (see
-    /// [`ultra_repeats::bpaf`]). The units are stored in the file; the input
+    /// [`crate::bpaf`]). The units are stored in the file; the input
     /// sequences are not. The alignments are made here, on the current rayon
     /// pool.
     pub fn write_bpaf<W: std::io::Write>(&self, mut w: W) -> anyhow::Result<()> {
-        use ultra_repeats::bpaf::{TandemRecord, TandemWriter};
+        use crate::bpaf::{TandemRecord, TandemWriter};
         let seq_of: std::collections::HashMap<&str, &[u8]> =
             self.seqs.iter().filter(|r| !r.seq.is_empty()).map(|r| (r.name.as_str(), r.seq.as_slice())).collect();
         let mut bw = TandemWriter::new();
@@ -1150,6 +1151,7 @@ impl Hybrid {
 /// run (`ultra_period` 0 or `filler` given).
 ///
 /// ```no_run
+/// use ultra_repeats::ultrafast;
 /// let h = ultrafast::hybrid("genome.fa", &ultrafast::HybridOptions::default()).unwrap();
 /// for r in &h.repeats {
 ///     println!("{} {} {} {} {}", r.sequence_name, r.start, r.length, r.period, r.consensus);
@@ -1277,7 +1279,7 @@ mod tests {
     /// return an error, on which ULTRA ended the whole process.
     #[test]
     fn collect_keeps_a_call_whose_sub_repeats_do_not_parse() {
-        use ultra_repeats::{cli::Settings, repeat::RepeatRegion, ultra::Ultra};
+        use crate::{cli::Settings, repeat::RepeatRegion, ultra::Ultra};
         let mut s = Settings::new();
         s.run_without_reader = true;
         s.window_size = 1000;

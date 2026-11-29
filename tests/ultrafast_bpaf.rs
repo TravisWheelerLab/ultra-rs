@@ -1,8 +1,10 @@
 //! `ultrafast --bpaf`: the file is read back with a reader made from the BPAF
 //! specification and checked against the input and the JSON output.
 
-#[path = "../../tests/common/bpaf_decode.rs"]
+#[path = "common/bpaf_decode.rs"]
 mod bpaf_decode;
+
+use ultra_repeats::ultrafast;
 
 use serde_json::Value;
 use std::fs;

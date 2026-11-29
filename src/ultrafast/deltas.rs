@@ -27,13 +27,13 @@
 //!
 //! In both models the deltas sum to the reported score.
 
-use crate::consensus::code;
+use super::consensus::code;
 use anyhow::{anyhow, bail, Context, Result};
 
-pub use crate::wrap::Op;
+pub use super::wrap::Op;
 
 fn align_window_path(s: &[u8], u: &[u8], cm: i32, ci: i32, out: &mut Vec<Op>) {
-    crate::wrap::align(s, u, cm, ci, &mut crate::wrap::Scratch::new(), out);
+    super::wrap::align(s, u, cm, ci, &mut super::wrap::Scratch::new(), out);
 }
 
 /// Alignment path of `array` to the cyclic `unit` (both ASCII), minimising

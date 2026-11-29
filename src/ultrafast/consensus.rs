@@ -81,12 +81,12 @@ impl Profile {
     }
 }
 
-use crate::wrap::{Op, Scratch};
+use super::wrap::{Op, Scratch};
 
 /// Align s to cyclic u; add to the profile; return the edit distance.
 fn align_window(s: &[u8], u: &[u8], sc: &mut Scratch, p: &mut Profile, mut cols: Option<&mut [i32]>) -> u64 {
     let mut ops = Vec::with_capacity(s.len() + s.len() / 8);
-    let (cost, best) = crate::wrap::align(s, u, 1, 1, sc, &mut ops);
+    let (cost, best) = super::wrap::align(s, u, 1, 1, sc, &mut ops);
 
     // the steps backwards: an insertion run at slot k ends (going backwards) when slot
     // k is left by a match or deletion

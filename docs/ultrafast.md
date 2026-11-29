@@ -2,9 +2,9 @@
 
 A hybrid tandem-repeat annotator built on this repository's ULTRA library. It writes ULTRA's JSON format.
 
-- **FasTAN** (a Rust port of Gene Myers' tandem-array finder, `src/fastan.rs`) finds arrays of any period
-  (up to about 30 kb) quickly. Each array gets a TRF-style iterative consensus unit (`src/consensus.rs`)
-  and is split where the unit changes.
+- **FasTAN** (a Rust port of Gene Myers' tandem-array finder, `src/ultrafast/fastan.rs`) finds arrays of
+  any period (up to about 30 kb) quickly. Each array gets a TRF-style iterative consensus unit
+  (`src/ultrafast/consensus.rs`) and is split where the unit changes.
 - **ULTRA** runs in-process at a short maximum period (`-p`, default 50), alongside FasTAN.
   At short periods its sensitivity matters most and its cost is lowest.
 - The two call sets are merged (see [Merging](#merging)).
@@ -15,12 +15,15 @@ the same scale (`--delta-model ultra`, bits), so the output works anywhere ULTRA
 `--json --show_delta` output does, e.g. as RepeatMasker Aurora's `-U` input.
 
 ## Building
-From the repository root:
+`ultrafast` is a second command in the `ultra-repeats` crate, so installing the crate installs it
+along with `ultra` (see the main README):
 ```
-cargo build --release                  # builds ultra and ultrafast: target/release/ultrafast
-cargo install --path ultrafast         # or install it
+cargo install ultra-repeats            # from crates.io, releases after 0.3.0
+cargo build --release                  # or, in a clone: target/release/ultrafast
+cargo install --path .                 # or install from the clone
 ```
-`ultrafast` is a separate crate in the workspace, so the `ultra` library keeps no dependencies.
+The crate depends on `rayon`, `serde`, `serde_json`, `anyhow` and `clap`. Only `ultrafast` uses them
+(`src/ultrafast/` and `src/bin/ultrafast.rs`).
 
 ## Usage
 ```
@@ -103,13 +106,15 @@ record carries the call's `Score`; the scoring system is `ultra`, or the matrix 
 52 s for a 24 Mb simulated genome at 8 threads).
 
 ## As a library
-The crate is also a library: the command is a thin wrapper around `ultrafast::hybrid`. It isn't on crates.io,
-so depend on it through git or a path:
+The hybrid is also in the `ultra_repeats` library, as the module `ultra_repeats::ultrafast`. The command
+calls `ultrafast::hybrid` and writes the result. Releases after 0.3.0 on crates.io include the module. To
+use the current state of the repository:
 ```toml
 [dependencies]
-ultrafast = { git = "https://github.com/TravisWheelerLab/ultra-rs", branch = "main" }
+ultra-repeats = { git = "https://github.com/TravisWheelerLab/ultra-rs", branch = "main" }
 ```
 ```rust
+use ultra_repeats::ultrafast;
 let opt = ultrafast::HybridOptions { ultra_period: 50, threads: 8, ..Default::default() };
 let h = ultrafast::hybrid("genome.fa", &opt)?;
 for r in &h.repeats {   // ULTRA's JSON records, sorted by sequence and start
@@ -158,10 +163,11 @@ thread per sequence; CPU is the total over all jobs.
   without a period cap report those at the multiple too.
 
 ## Provenance and licence
-- `src/fastan.rs` is a port of FasTAN 0.8 (`FasTAN.c`, and daligner's `align.c` wave aligner).
-  Gene Myers' BSD-style notice is kept in the file.
-- `src/consensus.rs` and `src/deltas.rs` are new code. The consensus vote follows the rule of TRF's
+- `src/ultrafast/fastan.rs` is a port of FasTAN 0.8 (`FasTAN.c`, and daligner's `align.c` wave aligner).
+  Gene Myers' BSD-style notice is kept in the file and in `LICENSE-FASTAN`, which the crates.io package
+  and the release downloads include.
+- `src/ultrafast/consensus.rs` and `src/ultrafast/deltas.rs` are new code. The consensus vote follows the rule of TRF's
   `get_consensus` (Benson 1999; TRF 4.09 `tr30dat.c`): a column takes the plurality of A/C/G/T/gap, and
   an insertion is added where at least half the copies have one. That rule was reimplemented, not copied;
   the alignment and windowing around it differ from TRF's.
-- The crate is BSD-3-Clause, like the rest of this repository.
+- The rest of the code is BSD-3-Clause (`LICENSE`).
