@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::Parser;
 use std::io::Write;
+use ultra_repeats::ultrafast;
 
 /// ultrafast: hybrid tandem-repeat annotation with FasTAN and ULTRA.
 ///
@@ -22,7 +23,7 @@ use std::io::Write;
 ///   ultra  ULTRA's default model, bits (the scale of ULTRA's own deltas)
 ///   te     Aurora's TE-alignment column scores, nats (needs --matrices)
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "ultrafast", version)]
 struct Args {
     /// FASTA input ('-' for stdin, only without ULTRA: -p 0 or --filler)
     input: String,

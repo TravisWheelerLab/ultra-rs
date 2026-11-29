@@ -2,6 +2,7 @@
 //! ULTRA's own unit, and a long-period array is called by FasTAN.
 
 use std::fs;
+use ultra_repeats::ultrafast;
 use std::path::PathBuf;
 use std::process::Command;
 

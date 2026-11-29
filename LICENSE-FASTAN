@@ -1,4 +1,4 @@
-ultrafast contains a Rust port of FasTAN (ultrafast/src/fastan.rs). The original code
+ultra-repeats contains a Rust port of FasTAN (src/ultrafast/fastan.rs). The original code
 carries this notice:
 
 Copyright (c) 2020, Dr. Eugene W. Myers (EWM). All rights reserved.

@@ -36,14 +36,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |
-          # the version under [workspace.package] in Cargo.toml at a commit
+          # the version under [package] in Cargo.toml at a commit; commits
+          # up to 0.3.0 keep it under [workspace.package]
           version_at() {
-            git show "$1:Cargo.toml" 2>/dev/null |
-              sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p'
+            for table in 'package' 'workspace\.package'; do
+              git show "$1:Cargo.toml" 2>/dev/null |
+                sed -n "/^\[$table\]/,/^\[/s/^version *= *\"\(.*\)\"/\1/p"
+            done | head -n 1
           }
           VERSION=$(version_at HEAD)
           if [ -z "$VERSION" ]; then
-            echo "no version under [workspace.package] in Cargo.toml"
+            echo "no version under [package] in Cargo.toml"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -122,7 +125,7 @@ jobs:
         run: |
           mkdir "$NAME-$TARGET"
           cp "target/$TARGET/release/ultra$EXE" "target/$TARGET/release/ultrafast$EXE" \
-             LICENSE ultrafast/LICENSE-FASTAN "$NAME-$TARGET/"
+             LICENSE LICENSE-FASTAN "$NAME-$TARGET/"
 
       - uses: actions/upload-artifact@v4
         with:

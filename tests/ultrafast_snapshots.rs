@@ -1,17 +1,18 @@
 //! Snapshot tests: ultrafast's exit status, stdout, stderr and the files it
-//! writes must equal the files in `ultrafast/tests/snapshots/` byte for byte.
+//! writes must equal the files in `tests/ultrafast_snapshots/` byte for byte.
 //! After an intended change in output, run
-//! `UPDATE_SNAPSHOTS=1 cargo test -p ultrafast --test snapshots` to rewrite
+//! `UPDATE_SNAPSHOTS=1 cargo test --test ultrafast_snapshots` to rewrite
 //! the files and review the change with `git diff`.
 //!
-//! The inputs are those of `hybrid.rs` and of
-//! `cases.rs::several_records_n_runs_and_subrepeats`. Each case runs with the
-//! default thread count, and with `-t 1` and `-t 3`, which must give the same
-//! bytes.
+//! The inputs are those of `ultrafast_hybrid.rs` and of
+//! `ultrafast_cases.rs::several_records_n_runs_and_subrepeats`. Each case runs
+//! with the default thread count, and with `-t 1` and `-t 3`, which must give
+//! the same bytes. A file that is not text (BPAF) is stored as hex.
 
-#[path = "../../tests/common/snapshot.rs"]
-mod snapshot;
-use snapshot::Outcome;
+mod common {
+    pub mod snapshot;
+}
+use common::snapshot::{self, Outcome};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -78,7 +79,15 @@ fn multi_input() -> Vec<u8> {
     fasta(&[("r1", r1), ("r2", r2), ("r3", r3)])
 }
 
-const OPTIONS: [&str; 5] = ["", "-p 20", "--no-split", "--no-join", "-p 0"];
+const OPTIONS: [&str; 7] = [
+    "",
+    "-p 20",
+    "--no-split",
+    "--no-join",
+    "-p 0",
+    "--bpaf out.bpaf -o out.json",
+    "--tsv arrays.tsv -o out.json",
+];
 
 struct Case {
     name: String,
@@ -102,7 +111,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn snapshot_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ultrafast_snapshots")
 }
 
 fn run(dir: &Path, input: &[u8], args: &[String]) -> Outcome {
@@ -120,10 +129,23 @@ fn run(dir: &Path, input: &[u8], args: &[String]) -> Outcome {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name != "in.fa" {
-            files.insert(name, fs::read(entry.path()).unwrap());
+            files.insert(name, text_or_hex(fs::read(entry.path()).unwrap()));
         }
     }
     Outcome { code: output.status.code(), stdout: output.stdout, stderr: output.stderr, files }
+}
+
+/// Text as it is; other bytes (a BPAF file) as hex, 32 bytes to a line.
+fn text_or_hex(bytes: Vec<u8>) -> Vec<u8> {
+    if std::str::from_utf8(&bytes).is_ok() {
+        return bytes;
+    }
+    let mut out = format!("hex of {} bytes\n", bytes.len());
+    for line in bytes.chunks(32) {
+        out.extend(line.iter().map(|b| format!("{b:02x}")));
+        out.push('\n');
+    }
+    out.into_bytes()
 }
 
 /// The JSON is one line; a backslash and a line break after each record make
@@ -143,7 +165,7 @@ fn snapshot_ultrafast() {
     let cases = cases();
     let mut failures = Vec::new();
     for case in &cases {
-        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("snapshots").join(&case.name);
+        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ultrafast_snapshots").join(&case.name);
         let input = (case.input)();
         let command = format!("ultrafast {}in.fa", case.args.iter().map(|a| format!("{a} ")).collect::<String>());
         let outcome = run(&base.join("default"), &input, &case.args);

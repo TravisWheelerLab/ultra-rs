@@ -1,5 +1,5 @@
 //! Expected-output files for the snapshot tests (`tests/snapshots.rs` and
-//! `ultrafast/tests/snapshots.rs`).
+//! `tests/ultrafast_snapshots.rs`).
 //!
 //! One case is one run of a program. Its exit status, stdout, stderr and the
 //! files it wrote are rendered as one text file with a labelled section each,
