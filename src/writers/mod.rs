@@ -17,7 +17,8 @@ pub use json::JSONFileWriter;
 pub use tab::TabFileWriter;
 
 use std::fs::File;
-use std::io::{self, BufWriter, Stdout, Write};
+use std::io::{self, BufWriter, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cli::Settings;
 use crate::repeat::RepeatRegion;
@@ -53,13 +54,13 @@ pub trait RepeatFileWriter: Send {
 /// every flush. Ultra flushes at the end of every `OutputRepeats`, before any
 /// other component prints, so stdout text keeps the C++ order.
 pub enum OutSink {
-    Stdout(BufWriter<Stdout>),
+    Stdout(BufWriter<StdoutChecked>),
     File(BufWriter<File>),
 }
 
 impl OutSink {
     pub fn stdout() -> Self {
-        OutSink::Stdout(BufWriter::with_capacity(1 << 16, io::stdout()))
+        OutSink::Stdout(BufWriter::with_capacity(1 << 16, StdoutChecked))
     }
 
     pub fn file(f: File) -> Self {
@@ -165,11 +166,78 @@ pub fn on_write_error(e: &io::Error) -> ! {
     std::process::exit(255);
 }
 
+/// Set by [`guard_closed_stdout`]: the process started with stdout closed.
+static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Notes whether the process started with stdout (descriptor 1) closed, as
+/// in `ultra in.fa >&-`. Rust's runtime then opens /dev/null on it, read and
+/// write, before `main`, so the output would be lost and the run would end
+/// with status 0; with this, writes to stdout through [`StdoutChecked`] fail
+/// with EBADF, as the C++'s do. Stdout redirected to /dev/null by a shell is
+/// opened write only, so it is told apart by a read: a read from it fails.
+/// Call it first thing in `main`.
+pub fn guard_closed_stdout() {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::mem::ManuallyDrop;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let (Ok(out), Ok(null)) = (std::fs::metadata("/dev/fd/1"), std::fs::metadata("/dev/null")) else {
+            return;
+        };
+        if !out.file_type().is_char_device() || out.rdev() != null.rdev() {
+            return;
+        }
+        // SAFETY: descriptor 1 is open (the metadata above came from it), and
+        // ManuallyDrop leaves it open.
+        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
+        if f.read(&mut [0u8; 1]).is_ok() {
+            STDOUT_CLOSED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// `io::stdout()`, except that every write fails with EBADF if the process
+/// started with stdout closed (see [`guard_closed_stdout`]).
+pub struct StdoutChecked;
+
+impl StdoutChecked {
+    fn check() -> io::Result<()> {
+        if STDOUT_CLOSED.load(Ordering::Relaxed) {
+            // EBADF, the same number on Linux and macOS
+            return Err(io::Error::from_raw_os_error(9));
+        }
+        Ok(())
+    }
+}
+
+impl Write for StdoutChecked {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !buf.is_empty() {
+            Self::check()?;
+        }
+        io::stdout().write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        if !buf.is_empty() {
+            Self::check()?;
+        }
+        io::stdout().write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // Anything written failed already; with nothing written, flushing a
+        // closed stdout succeeds (as `fflush` does).
+        io::stdout().flush()
+    }
+}
+
 /// Writes `text` to stdout, ending the program as [`on_write_error`] does if
 /// that fails. Used in place of `print!`, which panics on a closed pipe.
 pub fn print_stdout(text: &str) {
-    let mut out = io::stdout().lock();
-    if let Err(e) = out.write_all(text.as_bytes()) {
+    if let Err(e) = StdoutChecked.write_all(text.as_bytes()) {
         on_write_error(&e);
     }
 }

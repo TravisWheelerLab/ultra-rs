@@ -9,7 +9,7 @@ use ultra_repeats::cli::{
 };
 use ultra_repeats::mask::output_masked_fasta;
 use ultra_repeats::ultra::Ultra;
-use ultra_repeats::writers::{fmt_f, fmt_g, on_write_error};
+use ultra_repeats::writers::{fmt_f, fmt_g, guard_closed_stdout, on_write_error, StdoutChecked};
 
 /// `println!` that ends the program quietly on a closed pipe (and reports
 /// other write errors) instead of panicking; see `writers::on_write_error`.
@@ -61,7 +61,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
         settings.plan_threads();
     }
     let printed = if settings.show_memory {
-        settings.print_memory_usage(&mut io::stdout().lock())
+        settings.print_memory_usage(&mut StdoutChecked)
     } else {
         let _ = io::stdout().flush();
         settings.print_memory_usage(&mut io::stderr().lock())
@@ -335,6 +335,7 @@ fn exit(code: i32) -> ! {
 }
 
 fn main() {
+    guard_closed_stdout();
     // Arguments that are not UTF-8 (possible in Linux file names) used to be
     // converted with replacement characters, so the input could not be
     // found, or output went to a file with another name.

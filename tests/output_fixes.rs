@@ -389,3 +389,26 @@ fn non_utf8_arguments_are_rejected() {
     assert_eq!(out.status.code(), Some(255));
     assert!(String::from_utf8_lossy(&out.stderr).contains("is not valid UTF-8"));
 }
+
+/// Output to a closed stdout (`ultra in.fa >&-`) is an error, as in the C++,
+/// not lost silently with status 0; stdout sent to /dev/null by the shell
+/// still works.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_is_a_write_error() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/example_1.fa");
+    let run = |redirect: &str| {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec \"$0\" \"$1\" {redirect}"))
+            .arg(env!("CARGO_BIN_EXE_ultra"))
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let closed = run(">&-");
+    assert_eq!(closed.status.code(), Some(255));
+    assert!(String::from_utf8_lossy(&closed.stderr).contains("Error writing output: Bad file descriptor"));
+    let null = run(">/dev/null");
+    assert_eq!(null.status.code(), Some(0), "{}", String::from_utf8_lossy(&null.stderr));
+}
