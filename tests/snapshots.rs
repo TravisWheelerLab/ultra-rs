@@ -13,7 +13,9 @@
 //! cases every number is blanked before comparing.
 //!
 //! Thread-count cases store the output of `-t 1` and check that `-t 2`, `-t 4`
-//! and `-t 16` write the same files.
+//! and `-t 16` write the same files up to float rounding: ULTRA 1.4 joins the
+//! threads' parts of a sequence where their paths meet, so every number with
+//! a decimal point (scores and score changes) is blanked before comparing.
 
 mod common {
     pub mod snapshot;
@@ -224,9 +226,10 @@ fn input(key: &str) -> PathBuf {
         "maskcorners" => mask_corner_fasta(),
         // Several sequences, mixed line widths.
         "mixed" => synthetic_fasta(1, 4, 2_500, &[60, 70, 80, 200]),
-        // One sequence long enough to span many small windows.
+        // One sequence long enough for several commits of a small buffer,
+        // and for threads to cut it into chunks.
         "long" => synthetic_fasta(2, 1, 40_000, &[80]),
-        // Enough sequence to span several default-size windows.
+        // Several default buffers' worth of sequence.
         "big" => synthetic_fasta(3, 3, 400_000, &[60, 100]),
         other => panic!("unknown input {other}"),
     };
@@ -362,6 +365,29 @@ fn shape(text: &str) -> String {
     out
 }
 
+/// Blanks every number with a decimal point (scores, score changes).
+fn blank_floats(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let b = text.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        // a run of digits, '-' and '.' that holds a '.'
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' || b[i] == b'-') {
+            i += 1;
+        }
+        if i > start {
+            let run = &text[start..i];
+            out.push_str(if run.contains('.') && run.bytes().any(|c| c.is_ascii_digit()) { "#" } else { run });
+            continue;
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
+}
+
 /// Runs one case and compares it with its stored file. Returns a description
 /// of every difference found.
 fn check(case: &Case) -> Vec<String> {
@@ -389,10 +415,13 @@ fn check(case: &Case) -> Vec<String> {
         let mut t_args = case.args.clone();
         t_args[1] = t.to_string();
         let other = run(&base.join(format!("t{t}")), &input_path, &t_args, case.with_input);
-        if other.code != outcome.code || other.files != outcome.files {
-            let names: BTreeSet<&String> = outcome.files.keys().chain(other.files.keys()).collect();
-            let differing: Vec<&&String> =
-                names.iter().filter(|n| outcome.files.get(**n) != other.files.get(**n)).collect();
+        let blanked = |o: &Outcome| -> BTreeMap<String, String> {
+            o.files.iter().map(|(n, d)| (n.clone(), blank_floats(d))).collect()
+        };
+        let (want, got) = (blanked(&outcome), blanked(&other));
+        if other.code != outcome.code || got != want {
+            let names: BTreeSet<&String> = want.keys().chain(got.keys()).collect();
+            let differing: Vec<&&String> = names.iter().filter(|n| want.get(**n) != got.get(**n)).collect();
             problems.push(format!(
                 "[{}] {}\n    -t {t} differs from -t 1: status {:?} vs {:?}, files {differing:?}",
                 case.name,
@@ -491,9 +520,8 @@ fn output_detail_flags() -> Vec<Case> {
             "--show_seq --bed",
             // --show_delta and --show_logo appear in the next case only.
             "--json --show_trace",
-            "--json --show_wid",
-            "--json -c --show_seq --show_delta --show_trace --show_wid --show_logo",
-            "-c --show_seq --show_delta --show_trace --show_wid --show_logo",
+            "--json -c --show_seq --show_delta --show_trace --show_logo",
+            "-c --show_seq --show_delta --show_trace --show_logo",
             "--max_consensus 5",
             "--max_consensus 5 --json",
             "--max_consensus 0 --bed",
@@ -608,28 +636,29 @@ fn splitting() -> Vec<Case> {
     )
 }
 
-fn windowing() -> Vec<Case> {
+/// The matrix buffer: the smallest the model allows (commits every few
+/// hundred columns, repeats kept open over many of them) and others.
+fn streaming() -> Vec<Case> {
     let mut cases = matrix(
         &["ex2", "ex3", "edge", "mixed", "long"],
         &[
             "-r",
             "--read_all --json",
-            "--windows 1",
-            "--windows 2 --json",
-            "--windows 3 --win_size 3000 --overlap 400 -p 20",
-            "--win_size 2000 --overlap 300 -p 20",
-            "--win_size 5000 --overlap 1000 -p 40 --json",
-            "--win_size 1000 --overlap 200 -p 10 -i 2 -d 2",
-            "--win_size 1500 --overlap 500 -p 12 --json --show_seq --show_wid",
-            "--win_size 800 --overlap 150 -p 6 --mask masked.fa",
-            "--win_size 20000 --overlap 2000",
-            "--win_size 4000 --overlap 600 -p 30 --disable_streaming_out --json",
-            "--win_size 4000 --overlap 600 -p 30 -r --bed",
-            "--overlap 50 -p 10",
-            "--win_size 500 -p 10",
+            "--matrix_buffer 1",
+            "--matrix_buffer 1 --json -p 20",
+            "--matrix_buffer 3000 -p 20",
+            "--matrix_buffer 1 -p 40 --json",
+            "--matrix_buffer 1 -p 10 -i 2 -d 2",
+            "--matrix_buffer 1 -p 12 --json --show_seq --show_delta",
+            "--matrix_buffer 1 -p 6 --mask masked.fa",
+            "--matrix_buffer 100000",
+            "--matrix_buffer 1 -p 30 --disable_streaming_out --json",
+            "--matrix_buffer 1 -p 30 -r --bed",
+            "--stream_stats",
+            "--stream_stats --matrix_buffer 1 -p 8",
         ],
     );
-    // A few default-size windows end to end.
+    // Many buffers' worth end to end.
     cases.extend(matrix(&["big"], &["-p 30 -i 3 -d 3"]));
     cases
 }
@@ -640,9 +669,11 @@ fn informational_and_errors() -> Vec<Case> {
         &[
             "--mem",
             "--mem -p 500 -i 20 -d 20 -t 8",
-            "--mem -p 5 -i 0 -d 0 --windows 16",
-            "--mem --win_size 5000 --overlap 500",
+            "--mem -p 5 -i 0 -d 0 --matrix_buffer 16",
+            "--mem --matrix_buffer 50000 -t 3",
+            "--mem -p 1000 -t 4",
             "--cite",
+            "--version",
         ],
     );
 
@@ -681,6 +712,9 @@ fn informational_and_errors() -> Vec<Case> {
         "--mask no_such_directory/masked.fa",
         "-p5",
         "-t 2 --windows 1",
+        "--overlap 5",
+        "--show_wid --json",
+        "--winsize=100",
         "--tune_file missing_tune_file --tune_only",
         "--mask",
         "-o",
@@ -697,11 +731,11 @@ fn threads() -> Vec<Case> {
     for input in ["ex2", "ex3", "edge", "mixed", "long"] {
         for rest in [
             "--hs -o out.txt",
-            "--hs --json -o out.json",
-            "--hs --bed --mask masked.fa -o out.bed",
-            "--hs --win_size 2000 --overlap 300 -p 20 --json --show_seq -o out.json",
-            "--hs --win_size 1000 --overlap 200 -p 10 --windows 16 -o out.txt",
-            "--hs --disable_streaming_out --win_size 3000 --overlap 500 -p 25 -o out.txt",
+            "--hs --force_threads --json -o out.json",
+            "--hs --force_threads --bed --mask masked.fa -o out.bed",
+            "--hs --force_threads -p 20 --json --show_seq --show_delta -o out.json",
+            "--hs --force_threads --matrix_buffer 1 -p 10 -o out.txt",
+            "--hs --force_threads --disable_streaming_out -p 25 -o out.txt",
         ] {
             let mut c = case(input, &format!("-t 1 {rest}"));
             c.threads = vec![2, 4, 16];
@@ -736,7 +770,7 @@ const GROUPS: [fn() -> Vec<Case>; 12] = [
     model_size,
     probabilities,
     splitting,
-    windowing,
+    streaming,
     informational_and_errors,
     threads,
     shuffled_paths,
@@ -783,8 +817,8 @@ fn snapshot_splitting() {
 }
 
 #[test]
-fn snapshot_windowing() {
-    run_cases(windowing());
+fn snapshot_streaming() {
+    run_cases(streaming());
 }
 
 #[test]

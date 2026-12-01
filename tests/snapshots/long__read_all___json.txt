@@ -1,22 +1,10 @@
 command: ultra in.fa --read_all --json
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 21246340
-Threads: 1
-Sequence window queue length: 18446744073709551615
-Total size: (84885160 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa --read_all --json",
 "in_file": "in.fa",
-"read_all": true,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: (84885160 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": -1,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -103,7 +91,7 @@ Total size: (84885160 bytes)
 "Start": 8437,
 "Length": 959,
 "Period": 60,
-"Score": 788.522217,
+"Score": 788.522095,
 "Consensus": "AACGGGCAGCCTAGTCCCGATGCCCAATTGAAGCCGCTACAGATTGGCTTGTCTAGTACC"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
@@ -138,49 +126,49 @@ Total size: (84885160 bytes)
 "Start": 15794,
 "Length": 217,
 "Period": 60,
-"Score": 119.371094,
+"Score": 119.371338,
 "Consensus": "AAAAAGCGCCGGAGCAGGCCACACCTTTACCGCTTCCCCGTCGACGTTTAGGGCCAAGGG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 17714,
 "Length": 101,
 "Period": 9,
-"Score": 108.096191,
+"Score": 108.096436,
 "Consensus": "AACTACGGT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 17815,
 "Length": 91,
 "Period": 3,
-"Score": 84.770508,
+"Score": 84.775391,
 "Consensus": "CCT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 18954,
 "Length": 114,
 "Period": 6,
-"Score": 119.152344,
+"Score": 119.153320,
 "Consensus": "ATGCTG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 21439,
 "Length": 170,
 "Period": 9,
-"Score": 149.516113,
+"Score": 149.550339,
 "Consensus": "ATGGTTGCT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 23916,
 "Length": 62,
 "Period": 5,
-"Score": 60.458984,
+"Score": 60.475052,
 "Consensus": "AAATG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 25629,
 "Length": 62,
 "Period": 2,
-"Score": 59.596191,
+"Score": 59.612106,
 "Consensus": "CT",
 "SubRepeats": [{"Start": 0,
 "Consensus": "CT"},
@@ -191,70 +179,70 @@ Total size: (84885160 bytes)
 "Start": 27433,
 "Length": 93,
 "Period": 7,
-"Score": 93.502930,
+"Score": 93.522964,
 "Consensus": "AAGATCG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 29310,
 "Length": 153,
 "Period": 9,
-"Score": 146.124512,
+"Score": 146.156555,
 "Consensus": "ATATATTTC"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 31419,
 "Length": 216,
 "Period": 7,
-"Score": 213.603027,
+"Score": 213.650482,
 "Consensus": "ATGGGGT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 33856,
 "Length": 198,
 "Period": 6,
-"Score": 201.923828,
+"Score": 201.964081,
 "Consensus": "AAGCGT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 35712,
 "Length": 127,
 "Period": 4,
-"Score": 108.980469,
+"Score": 109.006836,
 "Consensus": "ATGT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 35837,
 "Length": 55,
 "Period": 5,
-"Score": 49.454590,
+"Score": 49.465820,
 "Consensus": "CGTGG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 36313,
 "Length": 498,
 "Period": 60,
-"Score": 411.792480,
+"Score": 411.870483,
 "Consensus": "AAAGTCAGAGATTCCGCCCAATTTTCCAGACCAACAAGGAGAATGAGACACTTGAGAGGG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 36751,
 "Length": 1019,
 "Period": 61,
-"Score": 706.717285,
+"Score": 706.860107,
 "Consensus": "AAAGTCAGGAGATTCCGCCCAATTTTCCAGACCAACAAGGAGAATGAGACACTTGAGAGGG"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 39101,
 "Length": 105,
 "Period": 15,
-"Score": 75.886719,
+"Score": 75.907715,
 "Consensus": "AAAGTCCTATAATGC"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 39206,
 "Length": 36,
 "Period": 2,
-"Score": 22.958008,
+"Score": 22.964478,
 "Consensus": "GG",
 "SubRepeats": [{"Start": 0,
 "Consensus": "GG"},
@@ -265,8 +253,20 @@ Total size: (84885160 bytes)
 "Start": 41554,
 "Length": 198,
 "Period": 6,
-"Score": 232.417969,
+"Score": 232.462524,
 "Consensus": "CTTTTT"}]
 }----------------------------
 Annotation Coverage: 0.2166 (9042 / 41752)
 ==== stderr ====
+Warning: --read_all is deprecated and ignored: ULTRA 1.4 reads every sequence as one continuous stream.
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

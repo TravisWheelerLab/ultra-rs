@@ -1,5 +1,5 @@
 command: ultra in.fa --acgt 0.3 0.2
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: --acgt: At least 4 required but received 2
+--acgt: At least 4 required but received 2

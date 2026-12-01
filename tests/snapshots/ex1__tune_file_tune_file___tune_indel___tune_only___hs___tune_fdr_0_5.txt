@@ -1,17 +1,6 @@
 command: ultra in.fa --tune_file tune_file --tune_indel --tune_only --hs --tune_fdr 0.5
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: #
-Number of model states: #
-Total sequence window size: #
-DP matrix cells: #
-Threads: #
-Sequence window queue length: #
-Total size: # GB (# bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 Performing parameter search...
 Coverage, False Discovery Rate, Parameters
 (#/#): #, #, -p #
@@ -25,3 +14,14 @@ Coverage, False Discovery Rate, Parameters
 ----------------------------
 <tune verdict>
 ==== stderr ====
+----------------------------
+Model: periods up to #, # states
+Threads: #
+Matrix buffer: # columns (default: at least # columns)
+Matrix per thread: # MB (# bytes per column)
+Paths kept per thread inside satellite arrays: up to # MB
+Estimated memory: # MB to # MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

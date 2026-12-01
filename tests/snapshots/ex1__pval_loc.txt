@@ -1,5 +1,5 @@
 command: ultra in.fa --pval_loc
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: Could not convert: --pval_loc = true
+--pval_loc: 1 required FLOAT missing

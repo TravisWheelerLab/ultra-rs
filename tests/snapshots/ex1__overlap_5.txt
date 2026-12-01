@@ -1,0 +1,5 @@
+command: ultra in.fa --overlap 5
+status: 2
+==== stdout ====
+==== stderr ====
+--overlap was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --overlap from the command line.

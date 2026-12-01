@@ -1,22 +1,10 @@
 command: ultra in.fa --ii 0.001 --dd 0.5
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 21246340
-Threads: 1
-Sequence window queue length: 1024
-Total size: 0.17 GB (187590160 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa --ii 0.001 --dd 0.5",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: 0.17 GB (187590160 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -69,13 +57,24 @@ seq0	2630	2656	2	19.912163	CG	1	0	CG
 seq1	864	942	7	73.283585	ACCCGTT	1	0	ACCCGTT
 seq1	1386	1406	6	9.076065	ACTCAG	1	0	ACTCAG
 seq1	3387	3950	47	349.500488	AAATCTCATTATTGCTGAACTCAAGTTCTCGTGTCAGCGATCCAAGC	1	0	AAATCTCATTATTGCTGAACTCAAGTTCTCGTGTCAGCGATCCAAGC
-seq1	3945	4700	48	544.981750	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC	1	0	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC
+seq1	3945	4700	48	544.981812	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC	1	0	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC
 seq1	4738	5295	48	420.168335	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC	1	0	AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC
 seq2	390	1630	60	1071.940552	AAAATACAGAGCAGACCTGTGCTATGGGAGTAATGGTTGCCCGTGCTGCTGCCATCTCCT	1	0	AAAATACAGAGCAGACCTGTGCTATGGGAGTAATGGTTGCCCGTGCTGCTGCCATCTCCT
 seq2	3027	3358	7	352.864990	ATGCCTC	2	0,158	CTGTTGG,AGGCCTC
-seq3	843	941	3	107.955597	ACT	1	0	ACT
+seq3	843	941	3	107.955589	ACT	1	0	ACT
 seq3	1067	1160	3	90.194916	GTT	1	0	GTT
 seq3	2223	2625	33	325.957458	AAAAACTATTGGCATTTAATCTCTGACCAATAC	1	0	AAAAACTATTGGCATTTAATCTCTGACCAATAC
 ----------------------------
 Annotation Coverage: 0.3101 (4321 / 13934)
 ==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

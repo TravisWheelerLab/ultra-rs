@@ -1,0 +1,33 @@
+command: ultra in.fa -t 1 --hs --force_threads --disable_streaming_out -p 25 -o out.txt
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.1640 (1606 / 9791)
+==== stderr ====
+----------------------------
+Model: periods up to 25, 416 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 4.7 MB (248 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 4.8 MB to 260.8 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.txt ====
+SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
+80_AT	49	175	16	7.367215	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
+80_AT	872	938	8	6.561325	AATTATAT	1	0	AATTATAT
+80_AT	1023	1067	6	7.793815	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.271702	AT	1	0	AT
+80_AT	3070	3100	1	5.243912	T	1	0	T
+80_AT	3318	3364	8	4.623322	AATCAATT	1	0	AATCAATT
+80_AT	3870	3965	15	10.685863	AAATTTATATATATT	1	0	AAATTTATATATATT
+80_AT	4356	4400	10	9.880531	AAAATTATAT	1	0	AAAATTATAT
+80_AT	4404	4535	5	160.460663	AAAGC	1	0	AAAGC
+80_AT	4557	4590	3	6.124329	AAT	1	0	AAT
+80_AT	4938	4999	6	5.678207	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	5413	5513	13	10.934860	AAAATTAATAATT	1	0	AAAATTAATAATT
+80_AT	7848	7907	17	7.804764	AAATAGTGTTTAATACT	1	0	AAATAGTGTTTAATACT
+80_AT	8406	9134	7	954.442139	AAAATAC	1	0	AAAATAC

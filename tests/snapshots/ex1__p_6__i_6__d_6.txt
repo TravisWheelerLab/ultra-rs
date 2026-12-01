@@ -1,22 +1,10 @@
 command: ultra in.fa -p 6 -i 6 -d 6
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 6
-Number of model states: 26
-Total sequence window size: 60012
-DP matrix cells: 1440340
-Threads: 1
-Sequence window queue length: 1024
-Total size: (67213648 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa -p 6 -i 6 -d 6",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: (67213648 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 60000,
-"overlap": 6,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -64,9 +52,20 @@ Total size: (67213648 bytes)
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-Rand_seq_1	447	592	2	176.217575	AT	2	0,81	AT,CG
+Rand_seq_1	447	592	2	176.217560	AT	2	0,81	AT,CG
 Rand_seq_1	859	920	4	50.038742	AGGC	1	0	AGGC
 Rand_seq_1	1104	1167	3	72.407852	AGT	1	0	AGT
 ----------------------------
 Annotation Coverage: 0.2135 (269 / 1260)
 ==== stderr ====
+----------------------------
+Model: periods up to 6, 37 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.8 MB (96 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.9 MB to 257.9 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

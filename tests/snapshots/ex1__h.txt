@@ -16,10 +16,7 @@ Positionals:
 
 Options:
   -h,--help                   Print this help message and exit
-
-
-Input:
-  -r,--read_all               Read entire input file into memory (disables streaming input)
+  --version                   Display program version information and exit
 
 
 Output:
@@ -27,8 +24,8 @@ Output:
   --disable_streaming_out     Disables streaming output; no output will be created until all analysis has been completed
   -c,--show_counts            Output #copies, #substitutions, #insertions, #deletions
   --pval                      Add p-values to TSV and JSON output
-  --pval_loc                  The exponential location used for converting scores to p-values.
-  --pval_scale                The exponential scale used for converting scores to p-values
+  --pval_loc FLOAT            The exponential location used for converting scores to p-values.
+  --pval_scale FLOAT          The exponential scale used for converting scores to p-values
   --tsv                       Use TSV output format
   --json                      Use JSON output format
   --bed                       Use BED output format
@@ -38,7 +35,6 @@ Output:
   --show_seq                  Output repetitive region
   --show_delta                Show positional score deltas in JSON output
   --show_trace                Show Viterbi trace in JSON output
-  --show_wid                  Show sequence window IDs in JSON output
   --show_logo                 Show logo numbers in JSON output
   --hs,--hide_settings        Do not output settings
   --suppress                  Do not output BED or JSON annotation
@@ -52,11 +48,11 @@ Masking:
 
 
 System:
-  -t,--threads INT [1]        Number of threads to use
-  --win_size INT              Manually set sequence window size
-  --overlap INT               Manually set sequence window overlap size
-  --windows INT [1024]        Number of sequence windows to store at once
-  --mem                       Display memory requirements for current settings and exit
+  -t,--threads INT [1]        Number of threads to use. Each sequence is cut into windows that the threads analyze in parallel and join where their paths meet (see --stream_stats). Lowered when fewer threads are predicted to be as fast for the input; see --force_threads
+  --force_threads             Use all --threads even when fewer would be as fast for this input (by default the count is lowered to the fewest within 1% of the speed of all of them)
+  --matrix_buffer INT         Columns of the model matrix (sequence positions) each thread keeps in memory while the best path is still unsettled; inside repeats longer than that, ULTRA commits to the best path so far (a forced commit). A memory setting, not the length of the windows threads split a sequence into. Default: 2 x the smallest buffer the model allows (it grows with -p, -i and -d), at least 20000 columns (--mem shows the value and the memory). Memory grows with it, speed does not. It can change results only at forced commits (see --stream_stats)
+  --stream_stats              Print diagnostics to stderr: forced commits (where --matrix_buffer may change results) and, with threads, the length of the windows and how their boundaries were joined
+  --mem                       Print the estimated memory use of these settings and exit (give the input file too, so that --threads is planned as in the real run). Every run prints the same estimate to stderr
 
 
 Filter:

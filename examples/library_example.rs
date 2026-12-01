@@ -8,15 +8,15 @@ use ultra_repeats::ultra::Ultra;
 
 fn print_repeats(ultra: &mut Ultra, s: &str) {
     println!("Finding repeats in string ``{}''", s);
-    let repeats = ultra
-        .find_repeats_in_string(s)
-        .expect("string fits the model");
+    // Strings of any length work. The repeats are not filtered (--score,
+    // --min_length, --min_unit) or joined as the command line does.
+    let repeats = ultra.find_repeats_in_string(s);
 
-    println!("Start Length Pattern");
+    println!("Start Length Period Consensus");
     for r in &repeats {
         println!(
             "{} {} {} {}",
-            r.window_start,
+            r.sequence_start,
             r.repeat_length,
             r.repeat_period,
             String::from_utf8_lossy(&r.get_consensus())
@@ -32,15 +32,13 @@ fn main() {
     // These are the settings we will use with ULTRA
     let mut settings = Settings::new();
     settings.run_without_reader = true; // This must be set to true when using as lib
-    settings.window_size = 1000000; // window size should be equal to the largest sequence you will analyze
-    settings.overlap = 0; // overlap should be turned off
 
     // We can also pass in an argument string to settings. The first word stands in
     // for the program name.
     let argv = string_to_args("ultra -p 25 -i 3 -d 3");
     settings.prepare_settings(); // This should be called before running parse_input()
     if !settings.parse_input(&argv) {
-        std::process::exit(0);
+        std::process::exit(1);
     }
 
     // Finally, we call assign_settings()

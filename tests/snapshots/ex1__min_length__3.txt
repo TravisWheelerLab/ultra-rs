@@ -1,5 +1,5 @@
 command: ultra in.fa --min_length -3
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: Could not convert: --min_length = -3
+Could not convert: --min_length = -3

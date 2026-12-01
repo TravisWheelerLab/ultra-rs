@@ -1,0 +1,22 @@
+command: ultra in.fa -t 1 --hs --force_threads -p 20 --json --show_seq --show_delta -o out.json
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.0000 (0 / 18000)
+==== stderr ====
+----------------------------
+Model: periods up to 20, 311 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 4.0 MB (208 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 4.0 MB to 260.0 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.json ====
+{"Repeats": [
+]
+}
+\ no newline at end

@@ -1,22 +1,10 @@
 command: ultra in.fa --split_depth 12 --json
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 21246340
-Threads: 1
-Sequence window queue length: 1024
-Total size: 0.17 GB (187590160 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa --split_depth 12 --json",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: 0.17 GB (187590160 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -68,3 +56,14 @@ Total size: 0.17 GB (187590160 bytes)
 }----------------------------
 Annotation Coverage: 0.0000 (0 / 18000)
 ==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

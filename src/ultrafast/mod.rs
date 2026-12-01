@@ -1282,8 +1282,6 @@ mod tests {
         use crate::{cli::Settings, repeat::RepeatRegion, ultra::Ultra};
         let mut s = Settings::new();
         s.run_without_reader = true;
-        s.window_size = 1000;
-        s.overlap = 0;
         s.assign_settings();
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut u = Ultra::new(&s);

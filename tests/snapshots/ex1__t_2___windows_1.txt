@@ -2,4 +2,4 @@ command: ultra in.fa -t 2 --windows 1
 status: 2
 ==== stdout ====
 ==== stderr ====
---windows must be at least as large as --threads
+--windows was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --windows from the command line.

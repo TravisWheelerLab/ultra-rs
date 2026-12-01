@@ -1,0 +1,115 @@
+command: ultra in.fa -t 1 --hs --force_threads --json -o out.json
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.3099 (4318 / 13934)
+==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.json ====
+{"Repeats": [
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 1832,
+"Length": 163,
+"Period": 6,
+"Score": 137.783569,
+"Consensus": "CGGCGT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 2630,
+"Length": 26,
+"Period": 2,
+"Score": 19.912163,
+"Consensus": "CG"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 864,
+"Length": 78,
+"Period": 7,
+"Score": 73.283569,
+"Consensus": "ACCCGTT"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 1386,
+"Length": 20,
+"Period": 6,
+"Score": 9.076065,
+"Consensus": "ACTCAG"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 3387,
+"Length": 1190,
+"Period": 47,
+"Score": 769.917419,
+"Consensus": "AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCAAGC"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 4532,
+"Length": 239,
+"Period": 46,
+"Score": 139.214661,
+"Consensus": "AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCAAGC"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 4738,
+"Length": 494,
+"Period": 48,
+"Score": 396.508179,
+"Consensus": "AAATCTCATATTGCTGAACTCAAGATTCTCGTGTCAGCGATCCCAAGC"},
+
+{"SequenceName": "seq1 synthetic sequence 1",
+"Start": 5273,
+"Length": 22,
+"Period": 6,
+"Score": 11.818359,
+"Consensus": "ATTTGT"},
+
+{"SequenceName": "seq2 synthetic sequence 2",
+"Start": 390,
+"Length": 1240,
+"Period": 60,
+"Score": 1062.652954,
+"Consensus": "AAAATACAGAGCAGACCTGTGCTATGGGAGTAATGGTTGCCCGTGCTGCTGCCATCTCCT"},
+
+{"SequenceName": "seq2 synthetic sequence 2",
+"Start": 3027,
+"Length": 331,
+"Period": 7,
+"Score": 351.954102,
+"Consensus": "AGGCCTC",
+"SubRepeats": [{"Start": 0,
+"Consensus": "CTGTTGG"},
+{"Start": 158,
+"Consensus": "AGGCCTC"}]},
+
+{"SequenceName": "seq3 synthetic sequence 3",
+"Start": 843,
+"Length": 98,
+"Period": 3,
+"Score": 107.955589,
+"Consensus": "ACT"},
+
+{"SequenceName": "seq3 synthetic sequence 3",
+"Start": 1067,
+"Length": 93,
+"Period": 3,
+"Score": 90.194916,
+"Consensus": "GTT"},
+
+{"SequenceName": "seq3 synthetic sequence 3",
+"Start": 2223,
+"Length": 402,
+"Period": 33,
+"Score": 325.957458,
+"Consensus": "AAAAACTATTGGCATTTAATCTCTGACCAATAC"}]
+}
+\ no newline at end

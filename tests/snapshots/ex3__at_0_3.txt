@@ -1,22 +1,10 @@
 command: ultra in.fa --at 0.3
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 21246340
-Threads: 1
-Sequence window queue length: 1024
-Total size: 0.17 GB (187590160 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa --at 0.3",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: 0.17 GB (187590160 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -64,7 +52,7 @@ Total size: 0.17 GB (187590160 bytes)
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	0	211	16	93.264824	AATAATTATTATATTT	1	0	AATAATTATTATATTT
+80_AT	0	211	16	93.264816	AATAATTATTATATTT	1	0	AATAATTATTATATTT
 80_AT	217	300	5	19.835693	AATTT	2	0,57	**T*A,****A
 80_AT	300	444	27	38.720825	AATTTAGTATATTTTCCTTTATTTATT	1	0	AATTTAGTATATTTTCCTTTATTTATT
 80_AT	443	614	13	54.268646	AAGATAATATTTT	1	0	AAGATAATATTTT
@@ -74,7 +62,7 @@ SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatCons
 80_AT	962	1166	46	69.068817	AAATTTAAATTTAAATTTCAATTACTATATTCTAATTATGTAACTT	1	0	AAATTTAAATTTAAATTTCAATTACTATATTCTAATTATGTAACTT
 80_AT	1152	1327	36	41.022583	AAAATAAACATCTATAAATTAAATAAATCAAATTTT	1	0	AAAATAAACATCTATAAATTAAATAAATCAAATTTT
 80_AT	1326	1529	10	53.536255	ATATTATATT	2	0,143	********AT,*ATTAT*TTA
-80_AT	1529	2162	13	206.587158	AATTTATTATTAT	1	0	AATTTATTATTAT
+80_AT	1529	2162	13	206.587189	AATTTATTATTAT	1	0	AATTTATTATTAT
 80_AT	2165	2244	16	14.223572	ATATTCTTATTTATTG	1	0	ATATTCTTATTTATTG
 80_AT	2246	2298	2	33.379456	AT	2	0,37	**,AA
 80_AT	2296	2433	13	52.518188	AATAATATTATTT	1	0	AATAATATTATTT
@@ -103,7 +91,7 @@ SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatCons
 80_AT	5393	5525	13	73.522705	AATTATAATTTTT	1	0	AATTATAATTTTT
 80_AT	5512	5874	27	119.715454	AAATAAATTTTAATATAATTTAATTTT	1	0	AAATAAATTTTAATATAATTTAATTTT
 80_AT	5879	5994	6	45.232300	AATATT	2	0,77	***T*A,**A**T
-80_AT	5966	6398	31	109.033325	AAATATTTAATTAATAATAATTATATAATTT	1	0	AAATATTTAATTAATAATAATTATATAATTT
+80_AT	5966	6398	31	109.033203	AAATATTTAATTAATAATAATTATATAATTT	1	0	AAATATTTAATTAATAATAATTATATAATTT
 80_AT	6417	6469	7	18.003174	ATATTTT	1	0	ATATTTT
 80_AT	6443	6931	35	113.418701	AAATAATAAATATACATTAATTATTTATATTTATT	1	0	AAATAATAAATATACATTAATTATTTATATTTATT
 80_AT	6950	7067	11	39.901367	AAAATTTATTT	1	0	AAAATTTATTT
@@ -125,3 +113,14 @@ SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatCons
 ----------------------------
 Annotation Coverage: 0.9538 (9339 / 9791)
 ==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

@@ -2,14 +2,15 @@ command: ultra in.fa --mem -p 500 -i 20 -d 20 -t 8
 status: 0
 ==== stdout ====
 ----------------------------
-Maximum repeat period: 500
-Number of model states: 20040
-Total sequence window size: 51000
-DP matrix cells: 51652080
-Threads: 8
-Sequence window queue length: 1024
-Total size: 1.59 GB (1705090560 bytes)
+Model: periods up to 500, 20081 states
+Threads: 1
+Matrix buffer: 24288 columns (default: 2 x the smallest the model allows, 12144)
+Matrix per thread: 93.9 MB (4048 bytes per column)
+Paths kept per thread inside satellite arrays: up to 371.3 MB
+Estimated memory: 94.0 MB to 465.3 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== stderr ====
+Warning: -t 8 lowered to 1: from the sequence lengths, more threads are predicted to make this run less than 1% faster. Use --force_threads to keep 8.

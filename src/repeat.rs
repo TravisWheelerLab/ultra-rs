@@ -17,15 +17,13 @@ use crate::symbol::{char_for_symbol, symbol_for_char, Symbol, NUM_SYMBOLS, N_UNK
 use crate::umatrix::{UMatrix, CT_DELETION, CT_INSERTION, CT_MATCH};
 use crate::wrap_align::{self, ULTRA_SCORES};
 
-pub const OC_NONE: i32 = 0;
-pub const OC_TRUE: i32 = 1;
-
 /// The indel test compares two periods of bases, and at least this many.
 const INDEL_TEST_MIN_BASES: u64 = 12;
-/// Added to the agreement score of the indel test for a base that equals the
-/// first copy's base in its column. A matching base counts the same in the
-/// logo.
-const INDEL_TEST_FIRST_COPY_WEIGHT: i32 = 4;
+/// What a base that equals the base the model aligned it to in the previous
+/// copy counts in its column of the logo (any other base counts 1). The
+/// indel test adds the same for a base that equals the first copy's base in
+/// its column.
+const LOGO_MATCH_WEIGHT: i32 = 4;
 
 /// How many times the repeat is aligned to its consensus
 /// ([`wrap_align::ULTRA_SCORES`]) with the consensus the last alignment
@@ -97,11 +95,6 @@ pub struct RepeatRegion {
     pub sequence_id: u64,
     pub read_id: u64,
 
-    pub win_overlap_size: u64,
-    /// Left uninitialised by the C++ constructor (set by `GetNextRepeat`,
-    /// `SubRepeat` and `joint_repeat_region`); 0 here.
-    pub win_total_length: u64,
-
     pub combined_repeat: bool,
 
     pub false_start: i32,
@@ -162,8 +155,6 @@ pub struct RepeatRegion {
     /// [`store_traceback`]: RepeatRegion::store_traceback
     pub events: Option<Vec<RepeatEvent>>,
 
-    pub overlap_correction: i32,
-
     pub string_consensus: Vec<u8>,
 }
 
@@ -182,8 +173,6 @@ impl RepeatRegion {
             sequence: Vec::new(),
             sequence_id: 0,
             read_id: 0,
-            win_overlap_size: 0,
-            win_total_length: 0,
             combined_repeat: false,
             false_start: 0,
             window_start: 0,
@@ -207,7 +196,6 @@ impl RepeatRegion {
             insertions: 0,
             deletions: 0,
             events: None,
-            overlap_correction: OC_NONE,
             string_consensus: Vec::new(),
         }
     }
@@ -279,7 +267,7 @@ impl RepeatRegion {
             logo = self.walk_logo(window, matrix, true).logo;
         }
         for _ in 0..REALIGN_PASSES {
-            logo = self.realign_logo(&logo, window.seq());
+            logo = self.realign_logo(&logo, &window.seq[..]);
         }
         self.logo = Some(logo);
     }
@@ -311,7 +299,7 @@ impl RepeatRegion {
 
         let period = self.repeat_period;
         let period_u = period as i64 as u64;
-        let seq = window.seq();
+        let seq = &window.seq[..];
         let repeat_end = self.window_start.wrapping_add(self.repeat_length);
 
         // `backset`, `insertionReset` and `deletionReset` are dropped: the
@@ -322,7 +310,7 @@ impl RepeatRegion {
         let mut fplace: u64 = period_u.wrapping_add(self.window_start);
         let mut bplace: u64 = self.window_start;
 
-        let win_len = window.length as u64 + window.overlap as u64;
+        let win_len = window.length as u64;
         if endpoint > win_len {
             endpoint = win_len;
         }
@@ -348,7 +336,7 @@ impl RepeatRegion {
                 let sym = seq[pos as usize] as usize;
                 score += logo[col * NUM_SYMBOLS + sym];
                 if seq[(self.window_start + col as u64) as usize] as usize == sym {
-                    score += INDEL_TEST_FIRST_COPY_WEIGHT;
+                    score += LOGO_MATCH_WEIGHT;
                 }
             }
             score
@@ -444,7 +432,7 @@ impl RepeatRegion {
                 note(fplace, EventKind::Substitution, 1);
                 logo[idx] += 1;
             } else {
-                logo[idx] += 4;
+                logo[idx] += LOGO_MATCH_WEIGHT;
             }
 
             p += 1;
@@ -591,7 +579,7 @@ impl RepeatRegion {
     /// C++ `StoreSequence`: copies `repeat_length` symbols of the window,
     /// starting at `window_start`, as characters.
     pub fn store_sequence(&mut self, window: &SequenceWindow) {
-        let seq = window.seq();
+        let seq = &window.seq[..];
         let mut sequence = Vec::with_capacity(self.repeat_length as usize + 1);
         let mut i: i32 = 0;
         // int < unsigned long, and `i + windowStart` in unsigned long.
@@ -952,8 +940,6 @@ impl RepeatRegion {
         region.sequence_id = self.sequence_id;
         region.read_id = self.read_id;
 
-        region.win_overlap_size = self.win_overlap_size;
-        region.win_total_length = self.win_total_length;
 
         region.combined_repeat = self.combined_repeat;
 
@@ -1150,7 +1136,7 @@ pub fn get_next_repeat(window: &SequenceWindow, matrix: &UMatrix, pos: &mut i32)
     }
 
     let mut found_repeat = false;
-    let seq_length: u64 = window.length as u64 + window.overlap as u64;
+    let seq_length: u64 = window.length as u64;
 
     let mut region: Option<Box<RepeatRegion>> = None;
 
@@ -1169,8 +1155,6 @@ pub fn get_next_repeat(window: &SequenceWindow, matrix: &UMatrix, pos: &mut i32)
         let desc = matrix.cell_descriptions[row as usize];
 
         let mut r = Box::new(RepeatRegion::new());
-        r.win_overlap_size = window.overlap as u64;
-        r.win_total_length = window.length as u64 + window.overlap as u64;
         r.sequence_name = window.sequence_name.clone();
         r.sequence_id = window.seq_id;
         r.read_id = window.read_id;
@@ -1178,15 +1162,11 @@ pub fn get_next_repeat(window: &SequenceWindow, matrix: &UMatrix, pos: &mut i32)
 
         // int arithmetic, then int -> unsigned long.
         r.window_start = (i - r.repeat_period - 1) as i64 as u64;
-        // window->start + (i - window->overlap - repeatPeriod) - 1, all in
-        // unsigned long with wraparound.
+        // window->start + (i - repeatPeriod) - 1, in unsigned long with
+        // wraparound.
         r.sequence_start = window
             .start
-            .wrapping_add(
-                (i as i64 as u64)
-                    .wrapping_sub(window.overlap as u64)
-                    .wrapping_sub(r.repeat_period as i64 as u64),
-            )
+            .wrapping_add((i as i64 as u64).wrapping_sub(r.repeat_period as i64 as u64))
             .wrapping_sub(1);
 
         r.start_score = matrix.score_at(i as usize, row as usize);
@@ -1293,14 +1273,11 @@ pub fn joint_repeat_region(r1: &RepeatRegion, r2: &RepeatRegion) -> Option<Box<R
     joint.sequence_name = r1.sequence_name.clone();
     joint.sequence_id = r1.sequence_id;
     joint.read_id = r1.read_id;
-    joint.win_overlap_size = r1.win_overlap_size;
-    joint.win_total_length = r1.win_total_length;
 
     joint.combined_repeat = true;
 
     joint.repeat_period = r1.repeat_period;
 
-    joint.overlap_correction = r1.overlap_correction + 1;
 
     // substr(0, n) with the int converted to size_t (clamped to the length).
     let s1_count = s1_seq_len as i64 as u64 as usize;
@@ -1623,7 +1600,9 @@ mod tests {
         }
 
         let mut all: Vec<Box<RepeatRegion>> = Vec::new();
-        let mut window = SequenceWindow::new(ws, ov);
+        // Windows that overlap the one before by `ov` symbols, as ULTRA 1.3
+        // cut a sequence: each starts `ov` symbols before its own part.
+        let mut window = SequenceWindow::new(ws + ov);
         window.sequence_name = "t".to_string();
         window.seq_id = 1;
 
@@ -1632,22 +1611,22 @@ mod tests {
             let start = k * ws;
             let o = if k > 0 { ov } else { 0 };
             let len = ws.min(s.len() - start);
-            window.start = start as u64;
-            window.overlap = o;
-            window.length = len;
+            window.start = (start - o) as u64;
+            window.length = o + len;
             window.read_id = k as u64;
             for i in 0..o + len {
-                window.seq_mem[i] = symbol_for_char(s[start - o + i]);
+                window.seq[i] = symbol_for_char(s[start - o + i]);
             }
 
-            let sleng = window.length as i32 + window.overlap as i32;
+            let sleng = window.length as i32;
             model.matrix.restart_matrix();
             for i in 0..sleng {
                 model.calculate_current_column(&window, i, None);
             }
             model.calculate_current_column_without_emission(None);
             let pc = model.matrix.previous_column_index;
-            model.matrix.calculate_traceback(pc);
+            let best = model.matrix.best_row_at(pc);
+            model.matrix.trace_from(pc, best, 1, None, None);
 
             let mut i: i32 = 0;
             let mut r = get_next_repeat(&window, &model.matrix, &mut i);
@@ -1741,7 +1720,6 @@ mod tests {
         );
         assert_eq!(j.region_score.to_bits(), 0x41ff22b3);
         assert_eq!((j.start_score, j.end_score, j.mismatches), (0.0, 0.0, 45));
-        assert_eq!(j.overlap_correction, 1);
         assert_eq!(j.splits, Some(vec![51, 131]));
         assert!(j.logo.is_none() && j.consensus.is_none());
         assert_eq!(j.scores.as_ref().unwrap().len(), 178);

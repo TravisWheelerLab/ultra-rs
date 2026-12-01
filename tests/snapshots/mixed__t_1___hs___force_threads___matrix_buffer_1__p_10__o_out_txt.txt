@@ -1,0 +1,29 @@
+command: ultra in.fa -t 1 --hs --force_threads --matrix_buffer 1 -p 10 -o out.txt
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.0604 (842 / 13934)
+==== stderr ====
+Warning: --matrix_buffer 1 raised to 384, the smallest these -p, -i and -d allow
+----------------------------
+Model: periods up to 10, 101 states
+Threads: 1
+Matrix buffer: 384 columns (set with --matrix_buffer)
+Matrix per thread: 49 KB (128 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 50 KB to 256.0 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.txt ====
+SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
+seq0	241	252	1	5.115134	G	1	0	G
+seq0	1832	1995	6	138.051086	CGGCGT	1	0	CGGCGT
+seq0	2630	2656	2	19.912899	CG	1	0	CG
+seq1	864	942	7	73.547745	ACCCGTT	1	0	ACCCGTT
+seq1	1386	1406	6	9.340269	ACTCAG	1	0	ACTCAG
+seq1	5273	5295	6	11.818414	ATTTGT	1	0	ATTTGT
+seq2	3027	3358	7	351.945068	AGGCCTC	2	0,158	CTGTTGG,AGGCCTC
+seq3	843	941	3	108.219749	ACT	1	0	ACT
+seq3	1067	1160	3	90.459045	GTT	1	0	GTT
