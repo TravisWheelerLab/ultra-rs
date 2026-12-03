@@ -88,6 +88,20 @@ struct Args {
     #[arg(long, default_value_t = 1.0, help_heading = "Score deltas")]
     delta_scale: f64,
 
+    /// Minimum reportable score, as `ultra -s`. ULTRA's own calls score above 0
+    /// (all but a rare fragment), so this matters for FasTAN's calls, which are scored afterwards
+    /// (under --delta-model) and can score below 0. The default, 0, holds them to the
+    /// floor ULTRA's own calls already meet. ultra's own default is -100, which means NO
+    /// CUTOFF: `-s -100` reports FasTAN's calls whatever they score
+    #[arg(short = 's', long, default_value_t = 0.0, allow_negative_numbers = true, help_heading = "Filter")]
+    score: f64,
+    /// Minimum reportable length, as `ultra --min_length`
+    #[arg(long, alias = "min_length", default_value_t = 10, help_heading = "Filter")]
+    min_length: usize,
+    /// Minimum reportable number of whole units (length / period), as `ultra
+    /// --min_unit`; FasTAN finds arrays of under two
+    #[arg(long, alias = "min_unit", default_value_t = 2, help_heading = "Filter")]
+    min_unit: usize,
     /// Take the short-period calls from this ULTRA-format JSON (e.g. a separate
     /// `ultra -p 20 --json --show_delta` run) instead of running ULTRA
     #[arg(long, value_name = "FILE", help_heading = "Merging")]
@@ -144,6 +158,9 @@ fn main() -> Result<()> {
     if !a.delta_scale.is_finite() {
         anyhow::bail!("--delta-scale must be a finite number, not {}", a.delta_scale);
     }
+    if a.score.is_nan() {
+        anyhow::bail!("--score must be a number");
+    }
     if a.filler_min_score.is_nan() {
         anyhow::bail!("--filler-min-score must be a number");
     }
@@ -178,6 +195,7 @@ fn main() -> Result<()> {
         },
         filler: a.filler.as_deref().map(ultrafast::read_ultra_json).transpose()?,
         filler_min_score: a.filler_min_score,
+        cutoffs: ultrafast::Cutoffs { min_score: a.score, min_length: a.min_length, min_units: a.min_unit },
         prefer_fastan: a.prefer_fastan,
         join_ultra: !a.no_join,
         revote_filler: a.revote_filler,

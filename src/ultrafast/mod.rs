@@ -280,16 +280,56 @@ impl crate::writers::RepeatFileWriter for Collect {
 /// taken from this repository's library in memory (no files are written and
 /// nothing is printed but the warning described at `Collect`).
 pub fn run_ultra(input: &str, period: usize, threads: usize) -> anyhow::Result<Vec<UltraRecord>> {
+    run_ultra_with(input, period, threads, &Cutoffs { min_score: Cutoffs::ULTRA_MIN_SCORE, ..Default::default() })
+}
+
+/// What a call must reach to be reported, as `ultra`'s `-s`, `--min_length` and
+/// `--min_unit`. The same cutoffs apply to ULTRA's calls and to FasTAN's. The defaults
+/// are `ultra`'s, except the score: 0 here, -100 there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cutoffs {
+    /// Minimum Score (`ultra -s`). ULTRA's own calls score above 0 (all but
+    /// a rare fragment), so it is FasTAN's calls, scored afterwards, that can fail it. The default,
+    /// 0, holds them to ULTRA's own floor. `ultra`'s default is -100, which means no
+    /// cutoff: [`Cutoffs::ULTRA_MIN_SCORE`].
+    pub min_score: f64,
+    /// Minimum length in bases (`ultra --min_length`).
+    pub min_length: usize,
+    /// Minimum number of whole units: length / period, rounded down (`ultra --min_unit`).
+    pub min_units: usize,
+}
+
+impl Default for Cutoffs {
+    fn default() -> Self {
+        Cutoffs { min_score: 0.0, min_length: 10, min_units: 2 }
+    }
+}
+
+impl Cutoffs {
+    /// `ultra`'s default for `-s`: no score cutoff.
+    pub const ULTRA_MIN_SCORE: f64 = -100.0;
+
+    /// The length and unit-count tests, as ULTRA makes them.
+    pub fn long_enough(&self, length: usize, period: usize) -> bool {
+        length >= self.min_length && length / period.max(1) >= self.min_units
+    }
+}
+
+/// [`run_ultra`] with ULTRA's reporting cutoffs set.
+pub fn run_ultra_with(input: &str, period: usize, threads: usize, cut: &Cutoffs) -> anyhow::Result<Vec<UltraRecord>> {
     use crate::{cli::Settings, ultra::Ultra};
     // ULTRA exits the process on an unreadable file; fail here with a message instead
     std::fs::File::open(input).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
     // The path is set directly, not passed through ULTRA's command-line rules
     // (which refuse a file name starting with '-'), and parsing never exits
     // the process.
-    let argv: Vec<String> = ["ultra", "-p", &period.to_string(), "-t", &threads.to_string(), "--json", "--show_delta", "--hs"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let argv: Vec<String> = [
+        "ultra", "-p", &period.to_string(), "-t", &threads.to_string(), "--json", "--show_delta", "--hs",
+        "-s", &cut.min_score.to_string(), "--min_length", &cut.min_length.to_string(), "--min_unit", &cut.min_units.to_string(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let mut s = Settings::new();
     s.prepare_settings();
     s.in_file = input.to_string();
@@ -770,7 +810,7 @@ fn consensus_cyclic_eq(a: &[u8], b: &[u8]) -> bool {
 /// Records are sorted by sequence (input order) and start.
 pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], merge_opt: &Merge,
                      model: &DeltaModel, max_cells: usize) -> anyhow::Result<Merged> {
-    let Merge { filler_min, keep_filler_deltas, prefer_filler, filler_cap, filler_cons, filler_split, filler_join } = *merge_opt;
+    let Merge { filler_min, keep_filler_deltas, prefer_filler, filler_cap, filler_cons, filler_split, filler_join, cutoffs } = *merge_opt;
     let gcs: Vec<f64> = recs.par_iter().map(|r| gc_pct(&r.seq)).collect();
     // a record without sequence gets no calls, and may share its name with one that has
     let idx: std::collections::HashMap<&str, usize> =
@@ -779,7 +819,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
     let mut n_unmatched = 0;
     let fl: Vec<(usize, usize, usize, &UltraRecord)> = filler
         .iter()
-        .filter(|f| f.score >= filler_min)
+        .filter(|f| f.score >= filler_min && f.score >= cutoffs.min_score && cutoffs.long_enough(f.length, f.period))
         .filter_map(|f| {
             // ULTRA names a sequence by its whole header line; match on the first word
             let Some(&si) = idx.get(f.sequence_name.split_whitespace().next().unwrap_or("")) else {
@@ -935,6 +975,9 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             Some(pieces) => {
                 for (a, b, unit, parts) in pieces {
                     let period = unit.len();
+                    if !cutoffs.long_enough(b - a, period) {
+                        continue;
+                    }
                     jobs.push((c.seq, c.start + a, c.start + b, unit, period, None, false, parts, false, None));
                 }
             }
@@ -961,7 +1004,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
         nfill += 1;
     }
     jobs.sort_by_key(|j| (j.0, j.1, j.2));
-    let out: anyhow::Result<Vec<UltraRecord>> = jobs
+    let out: anyhow::Result<Vec<Option<UltraRecord>>> = jobs
         .par_iter()
         .with_max_len(1)
         .map(|(si, s, e, unit, period, kept, revote, parts, is_filler, scored)| {
@@ -984,14 +1027,14 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             let (unit, period) = (&unit, &period);
             let sub_repeats = subs_of(&parts);
             if let Some(f) = kept {
-                return Ok(UltraRecord {
+                return Ok(Some(UltraRecord {
                     sequence_name: recs[*si].name.clone(),
                     matrix: None,
                     consensus: String::from_utf8_lossy(unit).into_owned(),
                     period: *period,
                     sub_repeats,
                     ..(*f).clone()
-                });
+                }));
             }
             // a FasTAN call keeps its unit and span from the comparison, so its deltas are the same
             let fresh;
@@ -1006,7 +1049,11 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             // the path's columns are the unit's own when it is plain ACGT
             let plain = !unit.is_empty() && unit.iter().all(|c| matches!(c, b'A' | b'C' | b'G' | b'T'));
             let scored_alignment = (sub_repeats.is_empty() && plain).then(|| to_alignment(ops, unit.len()));
-            Ok(UltraRecord {
+            // a FasTAN call is scored only here, so its score cutoff comes last
+            if !*is_filler && d.iter().sum::<f64>() < cutoffs.min_score {
+                return Ok(None);
+            }
+            Ok(Some(UltraRecord {
                 sequence_name: recs[*si].name.clone(),
                 start: *s,
                 length: e - s,
@@ -1017,10 +1064,10 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
                 matrix,
                 sub_repeats,
                 scored_alignment,
-            })
+            }))
         })
         .collect();
-    Ok(Merged { records: out?, n_filler: nfill, n_unmatched })
+    Ok(Merged { records: out?.into_iter().flatten().collect(), n_filler: nfill, n_unmatched })
 }
 
 /// How `to_ultra_json` merges FasTAN's calls with the filler's (ULTRA's).
@@ -1044,6 +1091,9 @@ pub struct Merge<'a> {
     pub filler_split: Option<&'a Options>,
     /// Join the remaining filler calls that are pieces of one array; see [`join_filler`].
     pub filler_join: bool,
+    /// What a call of either source must reach. A filler call is tested on the Score
+    /// it comes with; one recomputed with the model is then kept whatever it scores.
+    pub cutoffs: Cutoffs,
 }
 
 /// Result of `to_ultra_json`.
@@ -1071,6 +1121,11 @@ pub struct HybridOptions {
     pub filler: Option<Vec<UltraRecord>>,
     /// Minimum ULTRA score for a short-period call.
     pub filler_min_score: f64,
+    /// Minimum score, length and number of units of a call, for ULTRA's calls and
+    /// FasTAN's alike (defaults: `ultra`'s, but a score of 0). A FasTAN call is scored under
+    /// `delta_model`; one that is too short or has too few units takes no part in
+    /// the merge.
+    pub cutoffs: Cutoffs,
     /// Join ULTRA calls of one period that lie less than a unit apart and have the
     /// same unit (pieces of one array); see [`join_filler`].
     pub join_ultra: bool,
@@ -1096,6 +1151,7 @@ impl Default for HybridOptions {
             fastan: Options { consensus: true, ..Default::default() },
             filler: None,
             filler_min_score: f64::NEG_INFINITY,
+            cutoffs: Cutoffs::default(),
             join_ultra: true,
             prefer_fastan: false,
             revote_filler: false,
@@ -1250,7 +1306,7 @@ fn hybrid_in_pool(input: &str, opt: &HybridOptions, ultra_threads: usize) -> any
     let seqs = read_fasta(input)?;
     check_names(&seqs)?;
     let fastan = || if opt.rescore_only { Vec::new() } else { annotate(&seqs, &fo) };
-    let ultra = |p: usize| run_ultra(input, p, ultra_threads);
+    let ultra = |p: usize| run_ultra_with(input, p, ultra_threads, &opt.cutoffs);
     let (arrays, ultra_calls) = match ultra_period {
         None => (fastan(), None),
         // one thread: one after the other
@@ -1285,8 +1341,12 @@ fn hybrid_in_pool(input: &str, opt: &HybridOptions, ultra_threads: usize) -> any
         filler_cons: opt.revote_filler.then_some(&fo),
         filler_split: fo.split.is_some().then_some(&fo),
         filler_join: opt.join_ultra,
+        cutoffs: opt.cutoffs,
     };
-    let m = to_ultra_json(&seqs, &arrays, filler, &merge_opt, &opt.delta_model, fo.cons.max_cells)?;
+    let unit_of = |c: &Call| if c.cons.is_some() { c.unit.len() } else { c.period };
+    let calls: Vec<Call> = arrays.iter().filter(|c| opt.cutoffs.long_enough(c.end - c.start, unit_of(c))).cloned().collect();
+    let calls = &calls[..];
+    let m = to_ultra_json(&seqs, calls, filler, &merge_opt, &opt.delta_model, fo.cons.max_cells)?;
     let mut repeats = m.records;
     if opt.delta_scale != 1.0 {
         for r in repeats.iter_mut() {

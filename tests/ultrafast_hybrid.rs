@@ -93,3 +93,39 @@ fn library_matches_command() {
     let b: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(a, b, "library and command disagree");
 }
+
+/// The cutoffs are `ultra`'s, and apply to ULTRA's calls and FasTAN's alike.
+#[test]
+fn cutoffs_apply_to_both_sources() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hybrid_cutoffs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut st = 0x0bad_cafe_1234_5678u64;
+    let mut seq = bases(&mut st, 2000);
+    seq.extend(b"CAG".repeat(40)); // period 3, 120 bp, 40 units: ULTRA's
+    seq.extend(bases(&mut st, 2000));
+    let unit = bases(&mut st, 150);
+    for _ in 0..8 {
+        seq.extend(&unit); // period 150, 1200 bp, 8 units: FasTAN's
+    }
+    seq.extend(bases(&mut st, 2000));
+    let fa = dir.join("in.fa");
+    fs::write(&fa, [b">s1\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+    let run = |cutoffs: ultrafast::Cutoffs| {
+        let opt = ultrafast::HybridOptions { threads: 2, cutoffs, ..Default::default() };
+        let r = ultrafast::hybrid(fa.to_str().unwrap(), &opt).unwrap().repeats;
+        (r.iter().any(|x| x.period == 3 && x.length >= 100), r.iter().any(|x| x.period == 150))
+    };
+    let d = ultrafast::Cutoffs::default();
+    assert_eq!((d.min_score, d.min_length, d.min_units), (0.0, 10, 2), "ultra's defaults, but a score of 0");
+    assert_eq!(run(d), (true, true));
+    // units: the long array has 8, the short one 40
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 8, ..d }), (true, true));
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 9, ..d }), (true, false));
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 41, ..d }), (false, false));
+    // length
+    assert_eq!(run(ultrafast::Cutoffs { min_length: 500, ..d }), (false, true));
+    assert_eq!(run(ultrafast::Cutoffs { min_length: 5000, ..d }), (false, false));
+    // score: above both
+    assert_eq!(run(ultrafast::Cutoffs { min_score: 1e6, ..d }), (false, false));
+}

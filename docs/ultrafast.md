@@ -39,6 +39,17 @@ same time; `-t 1` runs them one after the other. `ultrafast -h` lists every opti
 - **Consensus:** `--rounds`, `--max-cons-period`, `--no-split`, `--split-min-gain`, `--split-min-frac`.
 - **Score deltas:** `--delta-model te --matrices all.mat` scores FasTAN calls with Aurora's TE-alignment
   column scores (nats; experimental). `--delta-scale` multiplies every delta and `Score`.
+- **Filter:** `-s`, `--min_length` and `--min_unit` are `ultra`'s options and apply to ULTRA's calls and to
+  FasTAN's. The defaults are 0, 10 and 2: `ultra`'s, except for the score.
+  - **`-s 0` (the default) reports no call that scores below 0.** ULTRA's own calls score above 0 anyway (it only calls a
+    repeat where that beats background; the exception is a rare fragment cut at the edge of a read window). FasTAN's calls are found another way and scored afterwards under
+    ULTRA's model, and some score below 0; the default holds them to the floor ULTRA's own calls already meet.
+    In a mammalian genome most of them are inside transposable elements (the two halves of an Alu, for
+    example); a few are old arrays more diverged than ULTRA's model expects.
+  - **`-s -100` means no score cutoff.** It is `ultra`'s own default, and here it reports FasTAN's calls
+    whatever they score.
+  - FasTAN also finds arrays of under two units, which `--min_unit 2` drops. A FasTAN call that is too short
+    or has too few units takes no part in the merge.
 - **Merging:**
   - `--filler-min-score` sets a score cutoff for ULTRA calls.
   - `--no-join` keeps ULTRA calls that are pieces of one array as separate calls.
