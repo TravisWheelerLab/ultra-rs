@@ -63,6 +63,10 @@ Output is `{"Repeats": [...]}` with ULTRA's fields: `SequenceName`, `Start` (0-b
 
 ### Merging
 - A FasTAN call with a period up to `-p` is dropped when ULTRA calls cover more than half of it.
+  When such a call is kept and was split where its unit changes, the same rule is applied to each part: a
+  part that ULTRA calls cover more than half of is dropped, and what is left of the call is reported in
+  pieces. A weak FasTAN call that runs across two microsatellites is otherwise reported with a part that
+  repeats one of them.
 - A FasTAN call with a longer period, which ULTRA cannot report, is compared with the ULTRA calls it
   overlaps, all scored under ULTRA's model. It is kept when its score over its whole span is higher than
   the ULTRA calls' scores on the bases they share with it, by more than 2 bits for every base its unit is
@@ -101,7 +105,8 @@ windows shorter than three units.
 `--bpaf FILE` also writes every call aligned to its consensus unit, as a BPAF (version 0) file in the layout
 `ultra --bpaf` uses (see the main README): one record per call, or per `SubRepeats` entry, with the sequence
 as the query, the unit as the target, and the `TARGET_CIRCULAR` flag. The units are stored in the file. Each
-record carries the call's `Score`; the scoring system is `ultra`, or the matrix name for calls scored with
+record carries the call's `Score`. Records are in order of start, then end, on each sequence, so where calls
+overlap a call's parts are not always next to one another; the scoring system is `ultra`, or the matrix name for calls scored with
 `--delta-model te`. The alignments are made after the calls, on `-t` threads (about 15 s more on a run of
 52 s for a 24 Mb simulated genome at 8 threads).
 

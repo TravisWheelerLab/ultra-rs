@@ -492,6 +492,40 @@ fn covered(s: usize, e: usize, ivs: &[(usize, usize)]) -> f64 {
     cov as f64 / (e - s).max(1) as f64
 }
 
+/// The pieces of a split call of `len` bases that are left when the parts for which
+/// `taken(start, end)` holds (offsets in the call) are removed: each run of remaining
+/// parts as (start, end, unit, parts), with the unit of its longest part and its parts
+/// counted from its own start (none for a single part). `None` when no part is taken.
+#[allow(clippy::type_complexity)]
+fn uncovered_pieces(
+    len: usize,
+    parts: &[(usize, Vec<u8>)],
+    taken: impl Fn(usize, usize) -> bool,
+) -> Option<Vec<(usize, usize, Vec<u8>, Vec<(usize, Vec<u8>)>)>> {
+    let end_of = |k: usize| parts.get(k + 1).map_or(len, |p| p.0.min(len));
+    let gone: Vec<bool> = (0..parts.len()).map(|k| end_of(k) > parts[k].0 && taken(parts[k].0, end_of(k))).collect();
+    if !gone.contains(&true) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < parts.len() {
+        if gone[k] || end_of(k) <= parts[k].0 {
+            k += 1;
+            continue;
+        }
+        let first = k;
+        while k < parts.len() && !gone[k] {
+            k += 1;
+        }
+        let (a, b) = (parts[first].0, end_of(k - 1));
+        let longest = (first..k).max_by_key(|&j| (end_of(j) - parts[j].0, std::cmp::Reverse(j))).unwrap();
+        let sub = if k - first < 2 { Vec::new() } else { parts[first..k].iter().map(|(o, u)| (o - a, u.clone())).collect() };
+        out.push((a, b, parts[longest].1.clone(), sub));
+    }
+    Some(out)
+}
+
 fn merge(mut v: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     v.sort_unstable();
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(v.len());
@@ -884,12 +918,28 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
         v.1.iter().for_each(|&i| beaten[i] = true);
     }
     type Job<'a> = (usize, usize, usize, Vec<u8>, usize, Option<&'a UltraRecord>, bool, Vec<(usize, Vec<u8>)>, bool, Option<&'a (Vec<f64>, Vec<deltas::Op>)>);
-    let mut jobs: Vec<Job> = calls
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| kept[i])
-        .map(|(i, c)| (c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref()))
-        .collect();
+    // A kept FasTAN call that did not win the comparison above was kept by the coverage
+    // rule for its whole span. When it was split where its unit changes, the rule is
+    // applied to each part as well: a part that filler calls cover more than half of is
+    // the filler's (e.g. the last part of a weak period-2 call that runs across two
+    // microsatellites, which is one of them), and what is left is reported in pieces.
+    let mut jobs: Vec<Job> = Vec::new();
+    for (i, c) in calls.iter().enumerate().filter(|&(i, _)| kept[i]) {
+        let pieces = if !prefer_filler || verdicts[i].0 || c.parts.len() < 2 {
+            None
+        } else {
+            uncovered_pieces(c.end - c.start, &c.parts, |a, b| covered(c.start + a, c.start + b, &fivs[c.seq]) > 0.5)
+        };
+        match pieces {
+            None => jobs.push((c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref())),
+            Some(pieces) => {
+                for (a, b, unit, parts) in pieces {
+                    let period = unit.len();
+                    jobs.push((c.seq, c.start + a, c.start + b, unit, period, None, false, parts, false, None));
+                }
+            }
+        }
+    }
     // The filler calls that remain. Pieces of one array are joined only now, so each
     // piece has met the score cutoff and the FasTAN calls on its own.
     let rest: Vec<&UltraRecord> = fl
@@ -1098,6 +1148,28 @@ impl Hybrid {
             self.seqs.iter().filter(|r| !r.seq.is_empty()).map(|r| (r.name.as_str(), r.seq.as_slice())).collect();
         let mut bw = TandemWriter::new();
         bw.write_header(&mut w)?;
+        // Records are written in order of start (then end) within a sequence. A call's
+        // parts start after it does, and calls may overlap, so a part is held back
+        // until no later call can start before it: (call, start, end, part).
+        type Held<'a> = (&'a UltraRecord, usize, usize, crate::wrap_align::Part);
+        let mut held: Vec<Held> = Vec::new();
+        #[allow(clippy::needless_lifetimes)]
+        fn write<'a, W: std::io::Write>(bw: &mut TandemWriter, w: &mut W, recs: impl Iterator<Item = Held<'a>>) -> anyhow::Result<()> {
+            for (r, start, _, part) in recs {
+                bw.write_record(
+                    w,
+                    &TandemRecord {
+                        query: &r.sequence_name,
+                        q_start: (start + 1) as u64,
+                        unit: &part.consensus,
+                        alignment: &part.alignment,
+                        score: Some(r.score as f32),
+                        scoring: r.matrix.as_deref().unwrap_or(BPAF_ULTRA_SCORING),
+                    },
+                )?;
+            }
+            Ok(())
+        }
         // in batches, so the alignments held at once stay few
         for batch in self.repeats.chunks(1024) {
             let aligned: Vec<_> = batch
@@ -1106,21 +1178,18 @@ impl Hybrid {
                 .collect();
             for (r, a) in batch.iter().zip(aligned) {
                 let Some((start, parts)) = a else { continue };
-                for part in &parts {
-                    bw.write_record(
-                        &mut w,
-                        &TandemRecord {
-                            query: &r.sequence_name,
-                            q_start: (start + part.start + 1) as u64,
-                            unit: &part.consensus,
-                            alignment: &part.alignment,
-                            score: Some(r.score as f32),
-                            scoring: r.matrix.as_deref().unwrap_or(BPAF_ULTRA_SCORING),
-                        },
-                    )?;
+                // the calls are sorted by start, so every record that starts before
+                // this call (or is on an earlier sequence) can be written now
+                let ready = held.partition_point(|h: &Held| h.0.sequence_name != r.sequence_name || h.1 < start);
+                write(&mut bw, &mut w, held.drain(..ready))?;
+                for part in parts {
+                    let key = (start + part.start, start + part.end);
+                    let at = held.partition_point(|h| (h.1, h.2) <= key);
+                    held.insert(at, (r, key.0, key.1, part));
                 }
             }
         }
+        write(&mut bw, &mut w, held.drain(..))?;
         bw.finish(&mut w)?;
         Ok(())
     }
@@ -1241,7 +1310,28 @@ fn round6(x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{consensus_cyclic_eq, phase_to_start, split_filler, Options};
+    use super::{consensus_cyclic_eq, phase_to_start, split_filler, uncovered_pieces, Options};
+
+    #[test]
+    fn uncovered_pieces_drops_taken_parts() {
+        let u = |s: &str| s.as_bytes().to_vec();
+        let parts = vec![(0, u("TG")), (40, u("AT")), (100, u("AC")), (130, u("AG"))];
+        // nothing taken: the call stays whole
+        assert!(uncovered_pieces(200, &parts, |_, _| false).is_none());
+        // the last part taken: one piece, with the unit of its longest part
+        assert_eq!(
+            uncovered_pieces(200, &parts, |a, _| a == 130),
+            Some(vec![(0, 130, u("AT"), vec![(0, u("TG")), (40, u("AT")), (100, u("AC"))])])
+        );
+        // a middle part taken: a piece on either side, parts counted from each piece's start
+        assert_eq!(
+            uncovered_pieces(200, &parts, |a, _| a == 40),
+            Some(vec![(0, 40, u("TG"), vec![]), (100, 200, u("AG"), vec![(0, u("AC")), (30, u("AG"))])])
+        );
+        // both ends taken, and everything taken
+        assert_eq!(uncovered_pieces(200, &parts, |a, _| a == 0 || a == 130), Some(vec![(40, 130, u("AT"), vec![(0, u("AT")), (60, u("AC"))])]));
+        assert_eq!(uncovered_pieces(200, &parts, |_, _| true), Some(vec![]));
+    }
 
     #[test]
     fn phase_to_start_rotates_to_first_copy() {
