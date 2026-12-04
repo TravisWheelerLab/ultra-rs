@@ -46,8 +46,8 @@ same time; `-t 1` runs them one after the other. `ultrafast -h` lists every opti
     ULTRA's model, and some score below 0; the default holds them to the floor ULTRA's own calls already meet.
     In a mammalian genome most of them are inside transposable elements (the two halves of an Alu, for
     example); a few are old arrays more diverged than ULTRA's model expects.
-  - **`-s -100` means no score cutoff.** It is `ultra`'s own default, and here it reports FasTAN's calls
-    whatever they score.
+  - **`-s -inf` means no score cutoff:** it reports FasTAN's calls whatever they score. `ultra`'s own
+    default, `-s -100`, is not the same here, because some FasTAN calls score below -100.
   - FasTAN also finds arrays of under two units, which `--min_unit 2` drops. A FasTAN call that is too short
     or has too few units takes no part in the merge.
 - **Merging:**

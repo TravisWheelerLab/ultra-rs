@@ -91,8 +91,8 @@ struct Args {
     /// Minimum reportable score, as `ultra -s`. ULTRA's own calls score above 0
     /// (all but a rare fragment), so this matters for FasTAN's calls, which are scored afterwards
     /// (under --delta-model) and can score below 0. The default, 0, holds them to the
-    /// floor ULTRA's own calls already meet. ultra's own default is -100, which means NO
-    /// CUTOFF: `-s -100` reports FasTAN's calls whatever they score
+    /// floor ULTRA's own calls already meet. `-s -inf` means no cutoff. ultra's own
+    /// default, -100, still drops FasTAN calls that score below -100
     #[arg(short = 's', long, default_value_t = 0.0, allow_hyphen_values = true, help_heading = "Filter")]
     score: f64,
     /// Minimum reportable length, as `ultra --min_length`

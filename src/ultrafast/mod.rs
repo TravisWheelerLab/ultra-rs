@@ -290,8 +290,9 @@ pub fn run_ultra(input: &str, period: usize, threads: usize) -> anyhow::Result<V
 pub struct Cutoffs {
     /// Minimum Score (`ultra -s`). ULTRA's own calls score above 0 (all but
     /// a rare fragment), so it is FasTAN's calls, scored afterwards, that can fail it. The default,
-    /// 0, holds them to ULTRA's own floor. `ultra`'s default is -100, which means no
-    /// cutoff: [`Cutoffs::ULTRA_MIN_SCORE`].
+    /// 0, holds them to ULTRA's own floor. `f64::NEG_INFINITY` means no cutoff. `ultra`'s
+    /// default, -100 ([`Cutoffs::ULTRA_MIN_SCORE`]), still drops a FasTAN call that scores
+    /// below -100.
     pub min_score: f64,
     /// Minimum length in bases (`ultra --min_length`).
     pub min_length: usize,
@@ -306,7 +307,7 @@ impl Default for Cutoffs {
 }
 
 impl Cutoffs {
-    /// `ultra`'s default for `-s`: no score cutoff.
+    /// `ultra`'s default for `-s`. ULTRA's own calls score above it.
     pub const ULTRA_MIN_SCORE: f64 = -100.0;
 
     /// The length and unit-count tests, as ULTRA makes them.
