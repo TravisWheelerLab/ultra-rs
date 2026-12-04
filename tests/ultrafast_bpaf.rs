@@ -89,7 +89,7 @@ fn bpaf_records_match_the_json_calls() {
     }
     assert!(same as f64 > 0.97 * aligned as f64, "{same} of {aligned} columns agree");
 
-    // one record per call, or per SubRepeat, in the JSON's order
+    // one record per call, or per SubRepeat, in order of start (then end) on each sequence
     let j: Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
     let mut want: Vec<(String, u64, u64, String, f64)> = Vec::new();
     for c in j["Repeats"].as_array().unwrap() {
@@ -106,6 +106,8 @@ fn bpaf_records_match_the_json_calls() {
             None => want.push((name, start, len, c["Consensus"].as_str().unwrap().into(), score)),
         }
     }
+    let order = |name: &str| seqs.iter().position(|s| s.0 == name).unwrap();
+    want.sort_by_key(|w| (order(&w.0), w.1, w.1 + w.2));
     let got: Vec<(String, u64, u64, String, f64)> = recs
         .iter()
         .map(|r| (r.query.clone(), r.q_start - 1, r.q_len, String::from_utf8(r.unit.clone()).unwrap(), r.score as f64))
@@ -135,4 +137,51 @@ fn bpaf_records_match_the_json_calls() {
     let mut lib = Vec::new();
     h.write_bpaf(&mut lib).unwrap();
     assert_eq!(lib, bytes, "library and command disagree");
+}
+
+/// Calls may overlap, and a call's parts start after the call does, so writing
+/// the calls one after another would put a later part before an earlier call.
+#[test]
+fn bpaf_records_are_in_order_of_start() {
+    let rec = |name: &str, start, length, unit: &str, subs: &[(usize, &str)]| ultrafast::UltraRecord {
+        sequence_name: name.into(),
+        start,
+        length,
+        period: unit.len(),
+        score: 1.0,
+        consensus: unit.into(),
+        position_score_deltas: Vec::new(),
+        matrix: None,
+        sub_repeats: subs.iter().map(|&(start, u)| ultrafast::SubRepeat { start, consensus: u.into() }).collect(),
+        scored_alignment: None,
+    };
+    let mut s1 = b"AC".repeat(20);
+    s1.extend(b"AG".repeat(20));
+    s1.extend(b"CCT".repeat(20));
+    let h = ultrafast::Hybrid {
+        seqs: vec![
+            ultrafast::Record { name: "s1".into(), seq: s1 },
+            ultrafast::Record { name: "s2".into(), seq: b"GT".repeat(30) },
+        ],
+        arrays: Vec::new(),
+        // sorted by sequence and start, as `hybrid` returns them
+        repeats: vec![
+            rec("s1", 0, 80, "AC", &[(0, "AC"), (40, "AG")]),
+            rec("s1", 0, 40, "AC", &[]),
+            rec("s1", 10, 20, "CA", &[]),
+            rec("s1", 60, 80, "AG", &[(0, "AG"), (20, "CCT")]),
+            rec("s2", 0, 60, "GT", &[(0, "GT"), (30, "TG")]),
+            rec("s2", 4, 20, "GT", &[]),
+        ],
+        n_ultra: 0,
+        n_unmatched: 0,
+    };
+    let mut bytes = Vec::new();
+    h.write_bpaf(&mut bytes).unwrap();
+    let got: Vec<(String, u64, u64)> = bpaf_decode::read(&bytes).iter().map(|r| (r.query.clone(), r.q_start - 1, r.q_start - 1 + r.q_len)).collect();
+    let s = |n: &str, a, b| (n.to_string(), a, b);
+    assert_eq!(
+        got,
+        [s("s1", 0, 40), s("s1", 0, 40), s("s1", 10, 30), s("s1", 40, 80), s("s1", 60, 80), s("s1", 80, 140), s("s2", 0, 30), s("s2", 4, 24), s("s2", 30, 60)]
+    );
 }
