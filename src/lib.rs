@@ -7,6 +7,7 @@
 pub mod bpaf;
 pub mod cli;
 pub mod column_team;
+pub mod error;
 pub mod fasta_reader;
 pub mod file_reader;
 pub mod mask;

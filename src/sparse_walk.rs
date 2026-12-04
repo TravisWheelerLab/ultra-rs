@@ -25,34 +25,22 @@
 //! from the prefix sums (and `Qi`, `Qd` re-anchored). Inside arrays this
 //! leaves a few dozen orders' cells per column out of `P (i + d)`.
 //!
-//! Every value is the same sum as the full kernel's, so the result is exact
-//! in exact arithmetic (bit-identical with scores in multiples of 2^-10); in
-//! floats the cells differ from the full kernel's telescoped ones by rounding
-//! only, and the bound keeps a margin of a few units in the last place of the
-//! scores involved.
+//! Every value is the same sum as the full kernel's, and scores are exact
+//! integers (see [`Score`]), so the cells it computes are the full kernel's
+//! and the bound is exact. The prefix sums and the bound are kept in 64
+//! bits: they grow with the walk.
 
 use crate::sequence_window::SequenceWindow;
 use crate::symbol::Symbol;
-use crate::umatrix::{UMatrix, CT_BACKGROUND, CT_DELETION, CT_INSERTION, CT_MATCH};
-use crate::umodel::UModel;
+use crate::umatrix::{Score, UMatrix, CT_BACKGROUND, CT_DELETION, CT_INSERTION, CT_MATCH, NEG_INF};
+use crate::umodel::{times, UModel};
 
-type F = f32;
+type F = Score;
+/// Prefix sums and bounds
+type W = i64;
 
-/// `nextafter(x, +inf)` for a float.
-fn next_up(x: F) -> F {
-    if x.is_nan() || x == F::INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return F::from_bits(1);
-    }
-    let b = x.to_bits();
-    if x > 0.0 {
-        F::from_bits(b + 1)
-    } else {
-        F::from_bits(b - 1)
-    }
-}
+/// Above any bound of SparseWalk (a bound not set yet)
+const SPARSE_WALK_INF: W = i64::MAX / 4;
 
 #[derive(Default)]
 pub struct SparseWalk {
@@ -64,10 +52,10 @@ pub struct SparseWalk {
     /// H row length.
     hp: usize,
     diff: [[F; 5]; 5],
-    dc: f64,
+    dc: W,
     /// `M_o(s) <= M_o(s + 1) + beta` (its stay candidate): the insertion
     /// parents `M_o(t - o - k)` are at most `M_o(t - o) + k * beta`.
-    beta: f64,
+    beta: W,
     t_bg_bg: F,
     t_ma_bg: F,
     t_bg_ma: F,
@@ -84,7 +72,7 @@ pub struct SparseWalk {
     /// Background row by coordinate, likewise.
     bg: Vec<F>,
     /// D rows of Q prefix sums, by coordinate % D.
-    s: Vec<f64>,
+    s: Vec<W>,
     /// `h[(col + o) % L][o] = M_o(col)`. L must be at least P + ins + 1: a
     /// column reads M_o up to o + ins columns back, and start fills L - 1.
     h: Vec<F>,
@@ -93,15 +81,15 @@ pub struct SparseWalk {
     mc: Vec<F>,
     ex_k: Vec<F>,
     fr_k: Vec<F>,
-    r_i: Vec<F>,
-    r_d: Vec<F>,
-    t0: Vec<F>,
+    r_i: Vec<W>,
+    r_d: Vec<W>,
+    t0: Vec<W>,
     ex: Vec<F>,
     from: Vec<i32>,
     rows: Vec<i32>,
     need: Vec<i32>,
-    tau_i: Vec<f64>,
-    tau_d: Vec<f64>,
+    tau_i: Vec<W>,
+    tau_d: Vec<W>,
     epoch: i64,
     /// Coordinate of the last column.
     last: i64,
@@ -133,57 +121,55 @@ impl SparseWalk {
         self.t_ma_ma = ts[ma][ma];
         self.t_in_ma = ts[ins][ma];
         self.t_de_ma = ts[del][ma];
-        self.decay_off = m.period_decay_offset;
-        let (mut lo, mut hi) = (1e30f64, -1e30f64);
+        self.decay_off = m.decay_offset_score;
+        let (mut lo, mut hi) = (W::MAX, W::MIN);
         for a in 0..5 {
             for b in 0..5 {
                 self.diff[a][b] = m.mscore[a][b] - m.bscore[b];
-                lo = lo.min(self.diff[a][b] as f64);
-                hi = hi.max(self.diff[a][b] as f64);
+                lo = lo.min(self.diff[a][b] as W);
+                hi = hi.max(self.diff[a][b] as W);
             }
         }
         self.dc = hi - lo;
-        self.beta = -(ts[ma][ma] as f64) - lo;
+        self.beta = -(ts[ma][ma] as W) - lo;
         for y in 0..5 {
-            self.e[y] = vec![0.0; 2 * self.r];
+            self.e[y] = vec![0; 2 * self.r];
         }
-        self.bg = vec![0.0; 2 * self.r];
-        self.s = vec![0.0; self.d * self.q];
+        self.bg = vec![0; 2 * self.r];
+        self.s = vec![0; self.d * self.q];
         self.hp = p + 16;
-        self.h = vec![0.0; self.l * self.hp];
-        self.mp = vec![0.0; p];
-        self.mc = vec![0.0; p];
-        self.ex_k = vec![0.0; p];
-        self.fr_k = vec![0.0; p];
-        self.r_i = vec![F::INFINITY; p];
-        self.r_d = vec![F::INFINITY; p];
-        self.t0 = vec![0.0; p];
-        self.ex = vec![0.0; p];
-        self.stay = vec![0.0; p];
+        self.h = vec![0; self.l * self.hp];
+        self.mp = vec![0; p];
+        self.mc = vec![0; p];
+        self.ex_k = vec![0; p];
+        self.fr_k = vec![0; p];
+        self.r_i = vec![SPARSE_WALK_INF; p];
+        self.r_d = vec![SPARSE_WALK_INF; p];
+        self.t0 = vec![0; p];
+        self.ex = vec![0; p];
+        self.stay = vec![0; p];
         self.from = vec![0; p];
         self.rows = vec![0; p];
         self.need = vec![0; p];
         for o in 1..p {
-            self.ex_k[o] = o as i32 as F * m.period_decay;
-            self.fr_k[o] = self.t_bg_bg * o as i32 as F;
+            self.ex_k[o] = times(m.decay_score, o as i64);
+            self.fr_k[o] = times(self.t_bg_bg, o as i64);
             self.rows[o] = x.match_rows[o] as i32;
         }
         let k_n = x.max_insertions.max(x.max_deletions) + 1;
-        self.tau_i = vec![0.0; k_n];
-        self.tau_d = vec![0.0; k_n];
+        self.tau_i = vec![0; k_n];
+        self.tau_d = vec![0; k_n];
         for k in 1..k_n {
-            let mut s: F = 0.0;
-            s += ts[ma][ins];
+            let mut s = ts[ma][ins] as W;
             if k > 1 {
-                s += ts[ins][ins] * (k - 1) as F;
+                s += times(ts[ins][ins], k as i64 - 1) as W;
             }
-            self.tau_i[k] = s as f64;
-            let mut d: F = 0.0;
-            d += ts[ma][del];
+            self.tau_i[k] = s;
+            let mut d = ts[ma][del] as W;
             if k > 1 {
-                d += ts[del][del] * (k - 1) as F;
+                d += times(ts[del][del], k as i64 - 1) as W;
             }
-            self.tau_d[k] = d as f64;
+            self.tau_d[k] = d;
         }
     }
 
@@ -220,14 +206,14 @@ impl SparseWalk {
         let n = self.s_row(a);
         if first {
             for v in &mut self.s[n + 1..n + q] {
-                *v = 0.0;
+                *v = 0;
             }
             return;
         }
         let p = self.s_row(a - 1);
         let ey = self.slot(a);
         for k in 1..q {
-            self.s[n + k] = self.s[p + k] + self.e[y as usize][ey + k] as f64;
+            self.s[n + k] = self.s[p + k] + self.e[y as usize][ey + k] as W;
         }
     }
 
@@ -273,9 +259,9 @@ impl SparseWalk {
         }
         for o in 1..self.p {
             self.mp[o] = x.history_at(prev, o);
-            self.r_i[o] = F::INFINITY;
-            self.r_d[o] = F::INFINITY;
-            self.t0[o] = 0.0;
+            self.r_i[o] = SPARSE_WALK_INF;
+            self.r_d[o] = SPARSE_WALK_INF;
+            self.t0[o] = 0;
         }
         self.epoch = a;
         self.last = a;
@@ -331,10 +317,10 @@ impl SparseWalk {
             s += off;
             self.ex[o] = s;
         }
-        let mut mx = F::NEG_INFINITY;
+        let mut mx = NEG_INF;
         {
             // 8 running maxima (max is exact, so the order does not matter)
-            let mut m8 = [F::NEG_INFINITY; 8];
+            let mut m8 = [NEG_INF; 8];
             let mut o = 2;
             while o + 8 <= p_n {
                 for (l8, m) in m8.iter_mut().enumerate() {
@@ -364,10 +350,8 @@ impl SparseWalk {
         let hp_row = (ap % l as i64) as usize;
         let hrow = |back: usize| -> usize { (if hp_row >= back { hp_row - back } else { hp_row + l - back }) * self.hp };
         let h_d = hrow(0);
-        let apf = (ap - self.epoch) as F;
-        let dcf = self.dc as F;
+        let apw: W = ap - self.epoch;
         {
-            let eps = 32.0 * F::EPSILON;
             for o in 2..p_n {
                 let z = bq[o - 1] + self.fr_k[o];
                 let f_n = z + self.t_bg_ma;
@@ -375,22 +359,21 @@ impl SparseWalk {
                 let s_n = mp[o] + self.t_ma_ma;
                 let s = s_n + es[o];
                 self.mc[o] = if s > f { s } else { f };
-                self.stay[o] = if s > f { 1.0 } else { 0.0 };
+                self.stay[o] = if s > f { 1 } else { 0 };
                 // (ex reused as scratch)
                 self.ex[o] = if f_n > s_n { f_n } else { s_n };
             }
             for o in 2..p_n {
-                let lim = self.ex[o];
-                let drift = (apf - self.t0[o]) * dcf;
-                let hd = self.h[h_d + o];
-                let b_i = hd + (self.r_i[o] + drift) + self.t_in_ma;
-                let b_d = hd + (self.r_d[o] + 2.0 * drift) + self.t_de_ma;
+                let lim = self.ex[o] as W;
+                let drift = (apw - self.t0[o]) * self.dc;
+                let hd = self.h[h_d + o] as W;
+                let b_i = hd + (self.r_i[o] + drift) + self.t_in_ma as W;
+                let b_d = hd + (self.r_d[o] + 2 * drift) + self.t_de_ma as W;
                 let bb = if b_i > b_d { b_i } else { b_d };
-                let al = if lim < 0.0 { -lim } else { lim };
-                let ai = if self.r_i[o] < 0.0 { -self.r_i[o] } else { self.r_i[o] };
-                let ad = if self.r_d[o] < 0.0 { -self.r_d[o] } else { self.r_d[o] };
-                let mar = eps * (al + ai + ad + 2.0 * drift + 1.0);
-                self.need[o] = if bb >= lim - mar { 1 } else { 0 };
+                // An exit needs to be strictly greater than lim (plus the
+                // emission both add); this also computes the cells when it
+                // could only tie.
+                self.need[o] = if bb >= lim { 1 } else { 0 };
             }
         }
         // exact indel exits where needed
@@ -408,20 +391,20 @@ impl SparseWalk {
             let r = self.rows[o] as usize;
             let e = es[o];
             let mut best = self.mc[o];
-            let mut bf = if self.stay[o] != 0.0 { r as i32 } else { 0 };
-            let (mut ri, mut rd) = (-1e300f64, -1e300f64);
+            let mut bf = if self.stay[o] != 0 { r as i32 } else { 0 };
+            let (mut ri, mut rd) = (-SPARSE_WALK_INF, -SPARSE_WALK_INF);
             let r_o1 = sback(o);
-            let o_ma = (self.t_ma_ma * o as i32 as F) as f64;
+            let o_ma = times(self.t_ma_ma, o as i64) as W;
             for k in 1..=n_ins {
                 let par = self.h[hrow(k) + o];
                 let rel = self.tau_i[k] + o_ma + (self.s[r1 + o + k] - self.s[r_o1 + o + k]);
-                let v = (par as f64 + rel) as F;
+                let v = (par as W + rel) as F;
                 let exv = v + self.t_in_ma + e;
                 if exv > best {
                     best = exv;
                     bf = (r + k) as i32;
                 }
-                ri = ri.max(v as f64 - par as f64 + k as f64 * self.beta);
+                ri = ri.max(v as W - par as W + k as W * self.beta);
             }
             let par_d = self.h[h_d + o];
             for k in 1..=n_del {
@@ -430,28 +413,26 @@ impl SparseWalk {
                     + o_ma
                     + (self.s[rk1 + o - k] - self.s[r_o1 + o - k])
                     + (self.s[r1 + 2 * o - k] - self.s[rk1 + 2 * o - k]);
-                let v = (par_d as f64 + rel) as F;
+                let v = (par_d as W + rel) as F;
                 let exv = v + self.t_de_ma + e;
                 if exv > best {
                     best = exv;
                     bf = (r + n_ins + k) as i32;
                 }
-                rd = rd.max(v as f64 - par_d as f64);
+                rd = rd.max(v as W - par_d as W);
             }
             self.mc[o] = best;
             self.from[o] = bf;
-            // relative parts rounded up so that the bound stays an upper
-            // bound
-            self.r_i[o] = next_up(ri as F);
-            self.r_d[o] = next_up(rd as F);
-            self.t0[o] = apf;
+            self.r_i[o] = ri;
+            self.r_d[o] = rd;
+            self.t0[o] = apw;
         }
         // store
         let ha = (a % l as i64) as usize;
         let tbr = x.traceback_rows();
         for o in 1..p_n {
             x.traceback_matrix[cur * tbr + o] =
-                if self.need[o] != 0 { self.from[o] } else if self.stay[o] != 0.0 { self.rows[o] } else { 0 };
+                if self.need[o] != 0 { self.from[o] } else if self.stay[o] != 0 { self.rows[o] } else { 0 };
             let mut w = ha + o;
             if w >= l {
                 w -= l;

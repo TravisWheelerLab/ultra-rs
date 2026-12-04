@@ -52,20 +52,20 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-crlf	0	306	51	391.671265	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
-crlf	12	44	3	35.413998	AGC	1	0	AGC
-blank	0	49	7	54.522232	ACAGATT	1	0	ACAGATT
-blank	49	97	6	63.222301	AGGGTT	1	0	AGGGTT
-dup	0	58	2	77.640572	AT	2	0,34	AT,CG
-dup	0	59	1	84.309540	A	2	0,36	A,C
-iupac	15	39	4	7.876867	ACGT	1	0	ACGT
-iupac	39	94	3	49.065269	AGC	1	0	AGC
-iupac	93	149	2	69.979904	GT	1	0	GT
-one	1994	2601	5	913.507507	AAGGC	1	0	AAGGC
-one	3851	3861	1	5.043152	G	1	0	G
-one	5000	5900	3	1373.869629	CTT	1	0	CTT
-one	8264	8278	4	5.881104	ATCG	1	0	ATCG
-no	0	54	6	72.474434	CCGGGG	1	0	CCGGGG
+crlf	0	306	51	391.666016	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
+crlf	12	44	3	35.413086	AGC	1	0	AGC
+blank	0	49	7	54.521484	ACAGATT	1	0	ACAGATT
+blank	49	97	6	63.221680	AGGGTT	1	0	AGGGTT
+dup	0	58	2	77.639648	AT	2	0,34	AT,CG
+dup	0	59	1	84.308594	A	2	0,36	A,C
+iupac	15	39	4	7.878906	ACGT	1	0	ACGT
+iupac	39	94	3	49.068359	AGC	1	0	AGC
+iupac	93	149	2	69.981445	GT	1	0	GT
+one	1994	2601	5	913.484375	AAGGC	1	0	AAGGC
+one	3851	3861	1	5.041992	G	1	0	G
+one	5000	5900	3	1373.862305	CTT	1	0	CTT
+one	8264	8278	4	5.880859	ATCG	1	0	ATCG
+no	0	54	6	72.473633	CCGGGG	1	0	CCGGGG
 ----------------------------
 Annotation Coverage: 0.2302 (2239 / 9726)
 ==== stderr ====
@@ -78,5 +78,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

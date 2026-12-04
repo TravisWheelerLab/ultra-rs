@@ -7,9 +7,7 @@
 //! With one thread a single [`SequenceStream`] is fed every reader window in
 //! file order. With several, [`StreamScheduler`] cuts each sequence into
 //! chunks that the threads analyse at once and stitches them where their
-//! paths meet, so the results match one thread's up to float rounding (and,
-//! where two answers score almost the same, occasionally a repeat's boundary
-//! or period); they can differ slightly from run to run.
+//! paths meet. Scores are exact integers, so the results are one thread's.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -17,6 +15,7 @@ use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 
 use crate::cli::{Settings, ULTRA_VERSION_STRING};
+use crate::error::UltraError;
 use crate::file_reader::FileReader;
 use crate::mask::MRegion;
 use crate::repeat::{joint_repeat_region, repeats_overlap, RepeatRegion};
@@ -118,16 +117,9 @@ pub struct Ultra {
     pub stream_stats: StreamStats,
 }
 
-/// `fopen(path, "w")`, or the C++ error message and exit status 255.
-fn open_output(path: &str, what: &str) -> File {
-    match File::create(path) {
-        Ok(f) => f,
-        Err(_) => {
-            let _ = io::stdout().flush();
-            eprintln!("Unable to open {} {}", what, path);
-            std::process::exit(255);
-        }
-    }
+/// `fopen(path, "w")`, or the C++ error message.
+fn open_output(path: &str, what: &str) -> Result<File, UltraError> {
+    File::create(path).map_err(|_| UltraError::new(format!("Unable to open {} {}", what, path)))
 }
 
 /// Where `path` points once links and `..` are followed, for a file that may not exist
@@ -165,13 +157,9 @@ fn output_paths(s: &Settings) -> Vec<(String, &'static str)> {
 }
 
 /// Before any output is created (which empties an existing file): the input must open,
-/// and no output may be the input or another output. Exits with status 255 otherwise.
-fn check_paths(s: &Settings) {
-    let fail = |msg: String| -> ! {
-        let _ = io::stdout().flush();
-        eprintln!("{}", msg);
-        std::process::exit(255)
-    };
+/// and no output may be the input or another output. An error otherwise.
+fn check_paths(s: &Settings) -> Result<(), UltraError> {
+    let fail = |msg: String| -> Result<(), UltraError> { Err(UltraError::new(msg)) };
     let outs: Vec<(std::path::PathBuf, String, &str)> =
         output_paths(s).into_iter().map(|(p, what)| (resolved(&p), p, what)).collect();
     if !s.run_without_reader {
@@ -181,25 +169,26 @@ fn check_paths(s: &Settings) {
             other => other.is_ok(),
         };
         if !ok {
-            fail(format!("Unable to open file: {}", s.in_file));
+            return fail(format!("Unable to open file: {}", s.in_file));
         }
         // these read the input again from the start, which a pipe cannot give
         let again = [(!s.mask_file.is_empty(), "--mask"), (s.estimate_fdr, "--fdr"), (s.tune, "--tune")];
         if let Some(opt) = again.iter().find(|a| a.0) {
             if !std::fs::metadata(&s.in_file).is_ok_and(|m| m.is_file()) {
-                fail(format!("{} reads the input more than once and needs a regular file: {}", opt.1, s.in_file));
+                return fail(format!("{} reads the input more than once and needs a regular file: {}", opt.1, s.in_file));
             }
         }
         let input = resolved(&s.in_file);
         if let Some(o) = outs.iter().find(|o| o.0 == input) {
-            fail(format!("The {} {} is the input file", o.2, o.1));
+            return fail(format!("The {} {} is the input file", o.2, o.1));
         }
     }
     for (i, a) in outs.iter().enumerate() {
         if let Some(b) = outs[..i].iter().find(|b| b.0 == a.0) {
-            fail(format!("The {} and the {} are the same file: {}", b.2, a.2, a.1));
+            return fail(format!("The {} and the {} are the same file: {}", b.2, a.2, a.1));
         }
     }
+    Ok(())
 }
 
 impl Ultra {
@@ -209,11 +198,14 @@ impl Ultra {
 
     /// C++ `Ultra(Settings *)`. Opens the output files (and the `.settings`
     /// file), creates the writers, the input reader (unless
-    /// `run_without_reader`) and one model per thread. Exits with status 255
-    /// if a file cannot be opened.
-    pub fn new(s: &Settings) -> Ultra {
+    /// `run_without_reader`) and one model per thread. An error if a file
+    /// cannot be opened, or the models cannot be built with these settings.
+    pub fn new(s: &Settings) -> Result<Ultra, UltraError> {
         let settings = s.clone();
-        check_paths(&settings);
+        if settings.threads <= 0 {
+            return Err(UltraError::new("Number of threads must be greater than 0."));
+        }
+        check_paths(&settings)?;
         let mut writers: Vec<Box<dyn RepeatFileWriter>> = Vec::new();
         let mut outs: Vec<OutSink> = Vec::new();
         let mut settings_out: Option<BufWriter<File>> = None;
@@ -223,29 +215,29 @@ impl Ultra {
             if kinds.iter().filter(|&&k| k).count() > 1 {
                 if settings.ultra_out {
                     let ultra_path = format!("{}.tsv", settings.out_file);
-                    outs.push(OutSink::file(open_output(&ultra_path, "output file")));
+                    outs.push(OutSink::file(open_output(&ultra_path, "output file")?));
                     writers.push(Box::new(TabFileWriter::new()));
                 }
 
                 if settings.json_out {
                     let json_path = format!("{}.json", settings.out_file);
-                    outs.push(OutSink::file(open_output(&json_path, "output file")));
+                    outs.push(OutSink::file(open_output(&json_path, "output file")?));
                     writers.push(Box::new(JSONFileWriter::new()));
                 }
 
                 if settings.bed_out {
                     let bed_path = format!("{}.bed", settings.out_file);
-                    outs.push(OutSink::file(open_output(&bed_path, "output file")));
+                    outs.push(OutSink::file(open_output(&bed_path, "output file")?));
                     writers.push(Box::new(BEDFileWriter::new()));
                 }
 
                 if settings.bpaf_out {
                     let bpaf_path = format!("{}.bpaf", settings.out_file);
-                    outs.push(OutSink::file(open_output(&bpaf_path, "output file")));
+                    outs.push(OutSink::file(open_output(&bpaf_path, "output file")?));
                     writers.push(Box::new(BPAFFileWriter::new()));
                 }
             } else {
-                outs.push(OutSink::file(open_output(&settings.out_file, "output file")));
+                outs.push(OutSink::file(open_output(&settings.out_file, "output file")?));
                 if settings.ultra_out {
                     writers.push(Box::new(TabFileWriter::new()));
                 } else if settings.json_out {
@@ -259,7 +251,7 @@ impl Ultra {
 
             let settings_file_path = format!("{}.settings", settings.out_file);
             if !settings.hide_settings {
-                settings_out = Some(BufWriter::new(open_output(&settings_file_path, "settings output file")));
+                settings_out = Some(BufWriter::new(open_output(&settings_file_path, "settings output file")?));
             }
         } else {
             if settings.ultra_out {
@@ -280,7 +272,7 @@ impl Ultra {
         if !settings.run_without_reader {
             let read_size = settings.stream_read_window();
             let read_windows = settings.stream_pool_windows().min(i32::MAX as i64) as i32;
-            let mut r = FileReader::new(&settings.in_file, read_windows, read_size, false);
+            let mut r = FileReader::new(&settings.in_file, read_windows, read_size, false)?;
             r.fasta_reader.shuffle = shuffle_sequence;
             reader = Some(r);
         }
@@ -291,33 +283,20 @@ impl Ultra {
         let mut models = Vec::new();
         for _ in 0..number_of_threads.max(0) {
             // Orders are 1..max_period - 1, so -p P needs max_period = P + 1.
-            let mut model = UModel::new(
+            let mut model = UModel::try_new(
                 settings.max_period.wrapping_add(1) as i32,
                 settings.max_insert as i32,
                 settings.max_delete as i32,
                 matrix_length,
-            );
-
-            // Assigned before CalculateScores, which turns it into its log2.
-            model.period_decay = settings.period_decay;
-
-            model.set_match_probabilities(settings.match_probability);
-            model.set_atcg_probabilities(settings.a_freq, settings.t_freq, settings.c_freq, settings.g_freq);
-
-            model.tp_zero_to_match = settings.transition_nr;
-            model.tp_match_to_zero = settings.transition_rn;
-
-            model.tp_match_to_insertion = settings.transition_ri;
-            model.tp_match_to_deletion = settings.transition_rd;
-
-            model.tp_consecutive_insertion = settings.transition_ii;
-            model.tp_consecutive_deletion = settings.transition_dd;
-
-            model.calculate_scores();
+            )?;
+            settings.configure_model(&mut model);
+            if models.is_empty() {
+                model.check_score_range(matrix_length as u64)?;
+            }
             models.push(model);
         }
 
-        Ultra {
+        Ok(Ultra {
             settings,
             reader,
             writers,
@@ -335,7 +314,7 @@ impl Ultra {
             models,
             active_read_id: 0,
             stream_stats: StreamStats::default(),
-        }
+        })
     }
 
     fn reader(&mut self) -> &mut FileReader {
@@ -346,18 +325,19 @@ impl Ultra {
     /// settings block and the writers' headers first. Call
     /// [`output_repeats`](Self::output_repeats)`(true)` afterwards to flush.
     /// Returns the first error from writing the output; the analysis stops
-    /// there.
+    /// there. An error reading the input is returned as an `io::Error`
+    /// wrapping an [`UltraError`] once the analysis of what was read is done.
     pub fn analyze_file(&mut self) -> io::Result<()> {
-        if self.number_of_threads <= 0 {
-            let _ = io::stdout().flush();
-            eprintln!("Number of threads must be greater than 0.");
-            std::process::exit(255);
-        }
         let shuffle = self.shuffle_sequence;
         self.reader().fasta_reader.shuffle = shuffle;
         self.output_ultra_settings()?;
         self.initialize_writer()?;
-        self.analyze_file_streaming()
+        self.analyze_file_streaming()?;
+        // A read error ended the input early: the analysis is incomplete.
+        if let Some(e) = self.reader().fasta_reader.read_error.clone() {
+            return Err(io::Error::other(UltraError::new(e)));
+        }
+        Ok(())
     }
 
     /// C++ `InitializeWriter`.
@@ -715,7 +695,7 @@ mod tests {
         s.suppress_out = true;
         // The vector after the sort: the repeat to take first is at the back.
         let sorted = |arrangement: [&Box<RepeatRegion>; 4]| {
-            let mut ultra = Ultra::new(&s);
+            let mut ultra = Ultra::new(&s).unwrap();
             ultra.out_repeats = arrangement.into_iter().cloned().collect();
             ultra.sort_repeat_regions();
             ultra.out_repeats.iter().map(|r| (r.sequence_start, r.repeat_period, r.repeat_length)).collect::<Vec<_>>()
@@ -731,7 +711,7 @@ mod tests {
         // The upstream example's "-p 25 -i 3 -d 3" loses "-p" as argv[0].
         s.max_insert = 3;
         s.max_delete = 3;
-        s.assign_settings();
+        s.assign_settings().unwrap();
         s
     }
 
@@ -739,7 +719,7 @@ mod tests {
     #[test]
     fn find_repeats_in_string_matches_library_example() {
         let s = library_settings();
-        let mut ultra = Ultra::new(&s);
+        let mut ultra = Ultra::new(&s).unwrap();
         let mut find = |s: &str| -> Vec<String> {
             ultra
                 .find_repeats_in_string(s)
@@ -767,7 +747,7 @@ mod tests {
     #[test]
     fn find_repeats_in_string_takes_any_length() {
         let s = library_settings();
-        let mut ultra = Ultra::new(&s);
+        let mut ultra = Ultra::new(&s).unwrap();
         let n = 5 * s.matrix_buffer as usize;
         let mut text = "acgttgcaatgc".repeat(10);
         text.push_str(&"ca".repeat(n / 2));
@@ -784,7 +764,7 @@ mod tests {
         let mut s = library_settings();
         s.suppress_out = true;
         s.min_length = 10;
-        let mut ultra = Ultra::new(&s);
+        let mut ultra = Ultra::new(&s).unwrap();
         for (k, len) in [8u64, 10, 40].into_iter().enumerate() {
             let mut r = region(1, 1000 * k as u64, 0);
             r.repeat_period = 2;
@@ -802,7 +782,7 @@ mod tests {
     fn repeats_from_late_windows_are_written() {
         let mut s = library_settings();
         s.suppress_out = true;
-        let mut ultra = Ultra::new(&s);
+        let mut ultra = Ultra::new(&s).unwrap();
         for (k, read_id) in [99_999_999u64, 100_000_000, 3_000_000_000].into_iter().enumerate() {
             let mut r = region(1, 1000 * k as u64, read_id);
             r.repeat_period = 2;
@@ -846,7 +826,7 @@ mod tests {
     }
 
     fn counted(ok: usize, fail: io::ErrorKind) -> (Ultra, std::sync::Arc<Mutex<(usize, usize)>>) {
-        let mut ultra = Ultra::new(&library_settings());
+        let mut ultra = Ultra::new(&library_settings()).unwrap();
         let n = std::sync::Arc::new(Mutex::new((0, 0)));
         ultra.writers = vec![Box::new(Counter { repeats: n.clone(), ok, fail })];
         ultra.outs.truncate(1);

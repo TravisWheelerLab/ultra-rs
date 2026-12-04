@@ -42,10 +42,16 @@ fn main() {
     }
 
     // Finally, we call assign_settings()
-    settings.assign_settings();
+    if let Err(e) = settings.assign_settings() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 
     // We create a reusable ULTRA object
-    let mut ultra = Ultra::new(&settings);
+    let mut ultra = Ultra::new(&settings).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
 
     print_repeats(&mut ultra, "aaaaaaaaaaaaaaaaaaaaaaaaaa");
     print_repeats(

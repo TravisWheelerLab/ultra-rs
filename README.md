@@ -160,7 +160,7 @@ ultra -p 500 -t 8 -i 3 -d 3 -o <output file> <input file>
 ultra -p 2000 -t 8 -i 2 -d 2 -o <output file> <input file>
 ```
 
-Memory grows with `-p` and `-t` (the last command needs about 11.5 GB); add `--mem` to a command to see what it needs.
+Memory grows with `-p` and `-t`. With 8 threads, `--mem` estimates about 750 MB for the `-p 500` command and 11.5 GB for the `-p 2000` command over most sequence, and up to five times that inside long satellite arrays. Add `--mem` to a command to see what it needs.
 
 Each sequence is cut into windows that the threads analyze at once and join where their paths meet. When fewer threads are predicted to be as fast for the input (a short input, say), `-t` is lowered with a warning; `--force_threads` keeps it. `--stream_stats` prints, to stderr, how the windows were joined.
 
@@ -173,7 +173,7 @@ ULTRA now reads each sequence as one continuous stream instead of overlapping wi
 
 - `--win_size`, `--overlap`, `--windows` and `--show_wid` were removed, and `-r`/`--read_all` is ignored.
 - `--matrix_buffer` sets how many sequence positions of the model's matrix each thread keeps in memory. To see the memory a run needs without running it, add `--mem` to the command.
-- With `-t` above 1, results can differ slightly from run to run: scores in their last digits and, where two answers score almost the same, occasionally a repeat's boundary or period. (Earlier releases of this port, based on the overlapping windows of ULTRA 1.2 and 1.3, wrote the same output for every thread count.)
+- Output is the same for any `-t` and any `--matrix_buffer`, unless `--stream_stats` reports forced commits. These happen only inside repeats so long that the alignments kept for them outgrow their memory; none of our tests, including 3 Mb homopolymers, had any. Scores are exact integers in units of 1/1024 bit, so no sum depends on the order it was taken in.
 - `--version` prints the version, and `--pval_loc` and `--pval_scale` take their value as the next argument.
 
 </details>

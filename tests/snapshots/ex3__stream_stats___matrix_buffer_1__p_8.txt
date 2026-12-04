@@ -52,17 +52,17 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	844	873	4	5.116630	ATTC	1	0	ATTC
-80_AT	872	938	8	6.919979	AATTATAT	1	0	AATTATAT
-80_AT	1023	1067	6	8.152673	AAAATT	1	0	AAAATT
-80_AT	2248	2291	2	7.630836	AT	1	0	AT
-80_AT	3070	3100	1	5.602776	T	1	0	T
-80_AT	3318	3364	8	4.983315	AATCAATT	1	0	AATCAATT
-80_AT	4366	4535	5	161.669952	AAAGC	2	0,38	*TAAA,AAAGC
-80_AT	4557	4590	3	6.483185	AAT	1	0	AAT
-80_AT	4638	4669	4	5.007980	ATAT	1	0	ATAT
-80_AT	4938	4999	6	6.039581	AAAAAT	2	0,31	**ATAA,**C*AA
-80_AT	8406	9134	7	954.800842	AAAATAC	1	0	AAAATAC
+80_AT	844	873	4	5.121094	ATTC	1	0	ATTC
+80_AT	872	938	8	6.929688	AATTATAT	1	0	AATTATAT
+80_AT	1023	1067	6	8.159180	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.637695	AT	1	0	AT
+80_AT	3070	3100	1	5.607422	T	1	0	T
+80_AT	3318	3364	8	4.990234	AATCAATT	1	0	AATCAATT
+80_AT	4366	4535	5	161.706055	AAAGC	2	0,38	*TAAA,AAAGC
+80_AT	4557	4590	3	6.488281	AAT	1	0	AAT
+80_AT	4638	4669	4	5.012695	ATAT	1	0	ATAT
+80_AT	4938	4999	6	6.048828	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	8406	9134	7	954.976562	AAAATAC	1	0	AAAATAC
 ----------------------------
 Annotation Coverage: 0.1306 (1279 / 9791)
 ==== stderr ====
@@ -76,7 +76,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 38 KB to 256.0 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
-stream: no forced commits: results do not depend on --matrix_buffer (up to float rounding)
+stream: no forced commits: results do not depend on --matrix_buffer or --threads
 stream diagnostics: 37 commits, 0 commits keeping several paths (0 cut inside indels), 3 repeats still open at a commit

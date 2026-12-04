@@ -7,13 +7,15 @@
 //! * `Ultra`: ULTRA 1.2.1's default model, in bits. Each base is compared with
 //!   the base aligned to the same consensus column in the previous copy (ULTRA
 //!   compares with the base one period back; following the column keeps that
-//!   comparison in phase across indels). Constants as measured from ULTRA's own
-//!   deltas: first copy -0.0145/base (background), first compared base -5.187
-//!   (entering the repeat), then match +1.349 / mismatch -1.457 (log2(0.7/0.25),
-//!   log2(0.1/0.25), plus log2(0.91) to stay in the repeat). An unknown base
-//!   scores log2(0.91). Inserted bases and skipped consensus columns cost
-//!   log2(0.02) = -5.644 each (ULTRA's indel open and extend probabilities; its
-//!   own deltas around indels are path artefacts and are not reproduced).
+//!   comparison in phase across indels). Constants as ULTRA 1.4.1 scores them,
+//!   in its units of 1/1024 bit (each log2 rounded to a unit), which are its
+//!   own deltas: first copy -15/1024 per base (background), first compared
+//!   base -5.1875 (entering the repeat), then match +1.3496 / mismatch -1.4580
+//!   (log2(0.7/0.25), log2(0.1/0.25), plus log2(0.91) to stay in the repeat).
+//!   An unknown base scores log2(0.91). Inserted bases and skipped consensus
+//!   columns cost log2(0.02) = -5.6436 each (ULTRA's indel open and extend
+//!   probabilities; its own deltas around indels are path artefacts and are
+//!   not reproduced).
 //!   As in ULTRA, a substitution costs twice: against the copy before it and
 //!   the copy after.
 //! * `Te`: the same per-column score Aurora gives a TE alignment, in nats: for
@@ -164,12 +166,14 @@ pub const ULTRA_COSTS: (i32, i32) = (2, 5);
 /// a match, gap open 35 plus a lost match ~45): ~5:9.
 pub const TE_COSTS: (i32, i32) = (5, 9);
 
-pub const U_BG: f64 = -0.0145;
-pub const U_ENTRY: f64 = -5.187428;
-pub const U_MATCH: f64 = 1.349365; // log2(0.7/0.25) + log2(0.91)
-pub const U_MISMATCH: f64 = -1.457990; // log2(0.1/0.25) + log2(0.91)
-pub const U_STAY: f64 = -0.136062; // log2(0.91): unknown base inside the repeat
-pub const U_INDEL: f64 = -5.643856; // log2(0.02)
+// ULTRA 1.4.1's scores, in its units (1/1024 bit): each log2 is rounded to
+// a unit, and a delta is a sum of them.
+pub const U_BG: f64 = -15.0 / 1024.0; // log2(0.99): background to background
+pub const U_ENTRY: f64 = -5312.0 / 1024.0; // into the repeat, as ULTRA's deltas show
+pub const U_MATCH: f64 = 1382.0 / 1024.0; // log2(0.7) - log2(0.25) + log2(0.91)
+pub const U_MISMATCH: f64 = -1493.0 / 1024.0; // log2(0.1) - log2(0.25) + log2(0.91)
+pub const U_STAY: f64 = -139.0 / 1024.0; // log2(0.91): unknown base inside the repeat
+pub const U_INDEL: f64 = -5779.0 / 1024.0; // log2(0.02)
 
 /// ULTRA-style deltas (bits), one per array base.
 pub fn ultra_deltas(array: &[u8], unit_len: usize, ops: &[Op]) -> Vec<f64> {

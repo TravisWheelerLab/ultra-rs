@@ -52,20 +52,20 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	49	175	16	7.394301	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
-80_AT	872	938	8	6.588401	AATTATAT	1	0	AATTATAT
-80_AT	1023	1067	6	7.820900	AAAATT	1	0	AAAATT
-80_AT	2248	2291	2	7.298800	AT	1	0	AT
-80_AT	3070	3100	1	5.271005	T	1	0	T
-80_AT	3318	3364	8	4.651578	AATCAATT	1	0	AATCAATT
-80_AT	3870	3965	15	10.715673	AAATTTATATATATT	1	0	AAATTTATATATATT
-80_AT	4356	4400	10	9.907644	AAAATTATAT	1	0	AAAATTATAT
-80_AT	4404	4535	5	160.487762	AAAGC	1	0	AAAGC
-80_AT	4557	4590	3	6.151413	AAT	1	0	AAT
-80_AT	4938	4999	6	5.707886	AAAAAT	2	0,31	**ATAA,**C*AA
-80_AT	5413	5513	13	10.965042	AAAATTAATAATT	1	0	AAAATTAATAATT
-80_AT	7848	7907	17	7.831869	AAATAGTGTTTAATACT	1	0	AAATAGTGTTTAATACT
-80_AT	8406	9134	7	954.469116	AAAATAC	1	0	AAAATAC
+80_AT	49	175	16	7.411133	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
+80_AT	872	938	8	6.597656	AATTATAT	1	0	AATTATAT
+80_AT	1023	1067	6	7.827148	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.305664	AT	1	0	AT
+80_AT	3070	3100	1	5.275391	T	1	0	T
+80_AT	3318	3364	8	4.658203	AATCAATT	1	0	AATCAATT
+80_AT	3870	3965	15	10.729492	AAATTTATATATATT	1	0	AAATTTATATATATT
+80_AT	4356	4400	10	9.914062	AAAATTATAT	1	0	AAAATTATAT
+80_AT	4404	4535	5	160.518555	AAAGC	1	0	AAAGC
+80_AT	4557	4590	3	6.156250	AAT	1	0	AAT
+80_AT	4938	4999	6	5.716797	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	5413	5513	13	10.980469	AAAATTAATAATT	1	0	AAAATTAATAATT
+80_AT	7848	7907	17	7.839844	AAATAGTGTTTAATACT	1	0	AAATAGTGTTTAATACT
+80_AT	8406	9134	7	954.644531	AAAATAC	1	0	AAAATAC
 ----------------------------
 Annotation Coverage: 0.1640 (1606 / 9791)
 ==== stderr ====
@@ -78,5 +78,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 618 KB to 256.6 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

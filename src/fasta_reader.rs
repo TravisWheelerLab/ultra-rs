@@ -8,6 +8,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
+use crate::error::UltraError;
 use crate::sequence_window::{shuffle_sequence_window, SequenceWindow, READ_ALL};
 
 /// Reads a FASTA file window by window.
@@ -46,13 +47,17 @@ pub struct FASTAReader {
     /// Kept for parity with the C++; it only switched the internal pthread
     /// locks on and off, which this port does not have.
     pub multithread: bool,
+
+    /// Reading the input failed (with this message): the reader stopped
+    /// there as at the end of the file, and the analysis reports it.
+    pub read_error: Option<String>,
 }
 
 /// `std::getline(file, line, '\n')`: returns false only when nothing could be
 /// extracted. The delimiter is dropped; everything else (including `\r`) is
 /// kept. A read error ends the run with status 255 (the C++ treats it like end of
 /// file and reports what it had read).
-fn getline(file: &mut Option<BufReader<File>>, line: &mut Vec<u8>) -> bool {
+fn getline(file: &mut Option<BufReader<File>>, line: &mut Vec<u8>, error: &mut Option<String>) -> bool {
     line.clear();
     let f = match file.as_mut() {
         Some(f) => f,
@@ -61,9 +66,9 @@ fn getline(file: &mut Option<BufReader<File>>, line: &mut Vec<u8>) -> bool {
     match f.read_until(b'\n', line) {
         Ok(0) => false,
         Err(e) => {
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            eprintln!("Error reading the input file: {}", e);
-            std::process::exit(255);
+            // Ends the input here; Ultra::analyze_file reports it.
+            *error = Some(format!("Error reading the input file: {e}"));
+            false
         }
         Ok(_) => {
             if line.last() == Some(&b'\n') {
@@ -215,7 +220,7 @@ impl FASTAReader {
             }
 
             if self.line_place >= READ_ALL {
-                if getline(&mut self.file, &mut self.line) {
+                if getline(&mut self.file, &mut self.line, &mut self.read_error) {
                     self.line_place = 0;
                 } else {
                     self.done_reading_file = true;
@@ -266,10 +271,10 @@ impl FASTAReader {
         true
     }
 
-    /// Opens `file_path` and creates `mx_windows` empty windows. If the file
-    /// cannot be opened, prints `Unable to open file: <path>` to stderr and
-    /// exits with status 255.
-    pub fn new(file_path: &str, mx_windows: i32, mx_seq_length: u64) -> Self {
+    /// Opens `file_path` and creates `mx_windows` empty windows. An error
+    /// (`Unable to open file: <path>`) if the file cannot be opened, or is
+    /// gzip-compressed.
+    pub fn new(file_path: &str, mx_windows: i32, mx_seq_length: u64) -> Result<Self, UltraError> {
         let mut reader = FASTAReader {
             file: None,
             line: Vec::new(),
@@ -287,6 +292,7 @@ impl FASTAReader {
             done_reading_file: false,
             is_reading: false,
             multithread: true,
+            read_error: None,
         };
 
         let cap = (mx_windows.max(0) as usize) + 1;
@@ -302,21 +308,22 @@ impl FASTAReader {
             Ok(f) => {
                 let mut f = BufReader::new(f);
                 if std::io::BufRead::fill_buf(&mut f).is_ok_and(|b| b.starts_with(&[0x1f, 0x8b])) {
-                    eprintln!("The input file is gzip-compressed; decompress it first: {}", file_path);
-                    std::process::exit(255);
+                    return Err(UltraError::new(format!(
+                        "The input file is gzip-compressed; decompress it first: {}",
+                        file_path
+                    )));
                 }
                 reader.file = Some(f)
             }
             Err(_) => {
-                eprint!("Unable to open file: {}\n", file_path);
-                std::process::exit(255);
+                return Err(UltraError::new(format!("Unable to open file: {}", file_path)));
             }
         }
 
         reader.line.reserve(4086);
         reader.line.clear();
         reader.line_place = 0;
-        reader
+        Ok(reader)
     }
 }
 
@@ -386,7 +393,7 @@ pub(crate) mod tests {
         limit: Option<usize>,
         in_flight: usize,
     ) -> Vec<String> {
-        let mut r = FASTAReader::new(path, max_windows, max_seq);
+        let mut r = FASTAReader::new(path, max_windows, max_seq).unwrap();
         r.multithread = false;
         let fill = |r: &mut FASTAReader| match limit {
             None => r.fill_windows(),
@@ -469,7 +476,7 @@ pub(crate) mod tests {
     /// `GetSequenceWindow` do.
     fn dump(contents: &[u8], max_windows: i32, max_seq: u64) -> Vec<String> {
         let tmp = TempFasta::new("fasta", contents);
-        let mut r = FASTAReader::new(tmp.path(), max_windows, max_seq);
+        let mut r = FASTAReader::new(tmp.path(), max_windows, max_seq).unwrap();
         r.multithread = false;
         r.fill_windows();
         let mut out = Vec::new();
@@ -617,7 +624,7 @@ total 4";
     #[test]
     fn ready_heap_pops_in_read_id_order() {
         let tmp = TempFasta::new("heap", b"");
-        let mut r = FASTAReader::new(tmp.path(), 0, 4);
+        let mut r = FASTAReader::new(tmp.path(), 0, 4).unwrap();
         let ids = [5u64, 3, 9, 1, 7, 2, 8, 0, 6, 4];
         for &id in &ids {
             let mut w = Box::new(SequenceWindow::new(4));
@@ -642,7 +649,7 @@ total 4";
     #[test]
     fn waiting_pool_is_lifo() {
         let tmp = TempFasta::new("lifo", b"");
-        let mut r = FASTAReader::new(tmp.path(), 3, 4);
+        let mut r = FASTAReader::new(tmp.path(), 3, 4).unwrap();
         let mut ws: Vec<_> = (0..3).map(|_| r.get_waiting_window().unwrap()).collect();
         assert!(r.get_waiting_window().is_none());
         for (k, w) in ws.iter_mut().enumerate() {

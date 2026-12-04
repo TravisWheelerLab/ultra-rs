@@ -89,13 +89,8 @@ fn a_repeat_across_commits_and_threads_keeps_its_counts_and_score() {
     let whole = long(rows(&input, &["--matrix_buffer", "100000"]));
     for args in [&["--matrix_buffer", "1"][..], &["-t", "4", "--force_threads"]] {
         let other = long(rows(&input, args));
-        // Everything but the score, which is the same up to float rounding
-        // (summed over the 30,000 columns with other offsets)
-        for col in (0..other.len()).filter(|&c| c != 4) {
-            assert_eq!(other[col], whole[col], "{args:?}: column {col}: {other:?} vs {whole:?}");
-        }
-        let (a, b): (f64, f64) = (whole[4].parse().unwrap(), other[4].parse().unwrap());
-        assert!((a - b).abs() < 1e-3 * a, "{args:?}: scores {a} and {b}");
+        // Every column, the score too (scores are exact sums)
+        assert_eq!(other, whole, "{args:?}");
     }
 }
 
@@ -148,19 +143,12 @@ fn output_does_not_depend_on_when_repeats_are_written() {
     let input = d.join("starts_in_overlaps.fa");
     fs::write(&input, [b">s\n".as_slice(), &s, b"\n"].concat()).unwrap();
 
-    // The record lines, and their scores apart (a run with another buffer
-    // sums them from other offsets: the same up to float rounding).
-    let run = |order: &[&str]| -> Vec<(String, f64)> {
+    // The record lines (a run with another buffer sums the scores from
+    // other offsets: exactly the same, as scores are integers).
+    let run = |order: &[&str]| -> Vec<String> {
         let fixed = ["--tsv", "-c", "--hs", "-p", "6"];
         let text = ultra_stdout(&[order, &fixed].concat(), &input);
-        text.lines()
-            .filter(|l| l.starts_with("s\t"))
-            .map(|l| {
-                let mut f: Vec<&str> = l.split('\t').collect();
-                let score = f.remove(4).parse().unwrap();
-                (f.join("\t"), score)
-            })
-            .collect()
+        text.lines().filter(|l| l.starts_with("s\t")).map(str::to_string).collect()
     };
     let streamed = run(&["-t", "1"]);
     // A streaming run starts writing once it holds more than 2,000
@@ -175,8 +163,7 @@ fn output_does_not_depend_on_when_repeats_are_written() {
         let got = run(order);
         assert_eq!(got.len(), streamed.len(), "{order:?}");
         for (g, w) in got.iter().zip(&streamed) {
-            assert_eq!(g.0, w.0, "output with {order:?} differs from -t 1");
-            assert!((g.1 - w.1).abs() <= 1e-3 * w.1.abs().max(1.0), "{order:?}: {} vs {}", g.1, w.1);
+            assert_eq!(g, w, "output with {order:?} differs from -t 1");
         }
     }
 }
@@ -392,7 +379,8 @@ fn non_utf8_arguments_are_rejected() {
 
 /// Output to a closed stdout (`ultra in.fa >&-`) is an error, as in the C++,
 /// not lost silently with status 0; stdout sent to /dev/null by the shell
-/// still works.
+/// still works, write only or read and write (as Python's
+/// `subprocess.DEVNULL` opens it).
 #[cfg(unix)]
 #[test]
 fn a_closed_stdout_is_a_write_error() {
@@ -409,6 +397,8 @@ fn a_closed_stdout_is_a_write_error() {
     let closed = run(">&-");
     assert_eq!(closed.status.code(), Some(255));
     assert!(String::from_utf8_lossy(&closed.stderr).contains("Error writing output: Bad file descriptor"));
-    let null = run(">/dev/null");
-    assert_eq!(null.status.code(), Some(0), "{}", String::from_utf8_lossy(&null.stderr));
+    for redirect in [">/dev/null", "1<>/dev/null"] {
+        let null = run(redirect);
+        assert_eq!(null.status.code(), Some(0), "{redirect}: {}", String::from_utf8_lossy(&null.stderr));
+    }
 }

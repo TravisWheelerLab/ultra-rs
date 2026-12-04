@@ -56,7 +56,7 @@ seq0	2630	2656	CG
 seq1	864	942	ACCCGTT
 seq1	1386	1406	ACTCAG
 seq1	5273	5295	ATTTGT
-seq2	3027	3358	ATGCCTC
+seq2	3027	3358	AGGCCTC
 seq3	843	941	ACT
 seq3	1067	1160	GTT
 seq3	2225	2602	AAAAATATTGGCATTTAATCTCTGACCAAT
@@ -74,5 +74,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 249 KB to 256.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

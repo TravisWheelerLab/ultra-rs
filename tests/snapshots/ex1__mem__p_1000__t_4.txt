@@ -10,7 +10,7 @@ Paths kept per thread inside satellite arrays: up to 1.44 GB
 Estimated memory: 370.9 MB to 1.80 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== stderr ====
 Warning: -t 4 lowered to 1: from the sequence lengths, more threads are predicted to make this run less than 1% faster. Use --force_threads to keep 4.

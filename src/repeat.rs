@@ -105,8 +105,10 @@ pub struct RepeatRegion {
 
     pub repeat_period: i32,
 
-    pub start_score: f32,
-    pub end_score: f32,
+    /// In bits, relative to where the path this repeat was found on starts
+    /// (exact: see [`Score`](crate::umatrix::Score)).
+    pub start_score: f64,
+    pub end_score: f64,
     pub region_score: f32,
     /// Per-position score deltas, `repeat_length` entries
     /// ([`store_scores`](Self::store_scores) or a join). `None` = C++ NULL.
@@ -638,16 +640,16 @@ impl RepeatRegion {
             if matrix.cell_descriptions[cell as usize].cell_type != CT_MATCH {
                 cell = matrix.cell_descriptions[cell as usize].parent_index;
             }
-            let s = matrix.score_at(p, cell as usize);
+            let s = matrix.bits_at(p, cell as usize);
 
             let mut prev_cell = matrix.traceback[p - 1];
             if matrix.cell_descriptions[prev_cell as usize].cell_type != CT_MATCH {
                 // Upstream 1.2.2 takes the parent of `cell` here.
                 prev_cell = matrix.cell_descriptions[prev_cell as usize].parent_index;
             }
-            let ps = matrix.score_at(p - 1, prev_cell as usize);
+            let ps = matrix.bits_at(p - 1, prev_cell as usize);
 
-            scores[(i - 1) as usize] = s - ps;
+            scores[(i - 1) as usize] = (s - ps) as f32;
             i += 1;
         }
 
@@ -954,9 +956,9 @@ impl RepeatRegion {
 
         let score_per_symbol = self.region_score / (self.repeat_length as f32);
 
-        region.start_score = self.start_score + (score_per_symbol * (start as f32));
-        region.end_score = region.start_score + (score_per_symbol * (length as f32));
-        region.region_score = region.end_score - region.start_score;
+        region.start_score = self.start_score + (score_per_symbol * (start as f32)) as f64;
+        region.end_score = region.start_score + (score_per_symbol * (length as f32)) as f64;
+        region.region_score = (region.end_score - region.start_score) as f32;
 
         if !region.sequence.is_empty() && !region.traceback.is_empty() {
             region.create_logo_without_matrix();
@@ -1169,7 +1171,7 @@ pub fn get_next_repeat(window: &SequenceWindow, matrix: &UMatrix, pos: &mut i32)
             .wrapping_add((i as i64 as u64).wrapping_sub(r.repeat_period as i64 as u64))
             .wrapping_sub(1);
 
-        r.start_score = matrix.score_at(i as usize, row as usize);
+        r.start_score = matrix.bits_at(i as usize, row as usize);
 
         let mut length: i32 = r.repeat_period;
 
@@ -1188,8 +1190,8 @@ pub fn get_next_repeat(window: &SequenceWindow, matrix: &UMatrix, pos: &mut i32)
 
         row = matrix.traceback[(i - 1) as usize];
 
-        r.end_score = matrix.score_at((i - 1) as usize, row as usize);
-        r.region_score = r.end_score - r.start_score;
+        r.end_score = matrix.bits_at((i - 1) as usize, row as usize);
+        r.region_score = (r.end_score - r.start_score) as f32;
         region = Some(r);
     }
 
@@ -1697,7 +1699,7 @@ mod tests {
                 r.end_score.to_bits(),
                 r.region_score.to_bits()
             ),
-            (0xc13b2a09, 0x4323f652, 0x432fa8f3)
+            (0xc027878000000000, 0x40647db800000000, 0x432fb180)
         );
         assert_eq!((r.mismatches, r.insertions, r.deletions), (3, 0, 0));
         assert_eq!(r.splits, Some(vec![81]));
@@ -1716,15 +1718,15 @@ mod tests {
         let j = joined[0];
         assert_eq!(
             (j.sequence_start, j.repeat_length, j.repeat_period),
-            (185, 178, 6)
+            (193, 170, 6)
         );
-        assert_eq!(j.region_score.to_bits(), 0x41ff22b3);
-        assert_eq!((j.start_score, j.end_score, j.mismatches), (0.0, 0.0, 45));
-        assert_eq!(j.splits, Some(vec![51, 131]));
+        assert_eq!(j.region_score.to_bits(), 0x42002900);
+        assert_eq!((j.start_score, j.end_score, j.mismatches), (0.0, 0.0, 42));
+        assert_eq!(j.splits, Some(vec![44, 123]));
         assert!(j.logo.is_none() && j.consensus.is_none());
-        assert_eq!(j.scores.as_ref().unwrap().len(), 178);
-        assert_eq!(j.logo_numbers.as_ref().unwrap().len(), 178);
-        assert_eq!(j.sequence.len(), 178);
+        assert_eq!(j.scores.as_ref().unwrap().len(), 170);
+        assert_eq!(j.logo_numbers.as_ref().unwrap().len(), 170);
+        assert_eq!(j.sequence.len(), 170);
     }
 
     /// Twenty-four copies of `ACGGTCATTG` between random flanks, with one

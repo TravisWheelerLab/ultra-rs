@@ -10,6 +10,9 @@
 
 use std::io::Write;
 
+use crate::error::UltraError;
+use crate::umodel::UModel;
+
 use crate::sequence_stream::{
     stream_cold_start, stream_keep_columns, stream_min_buffer, stream_segment_budget,
 };
@@ -88,7 +91,7 @@ Masking:
 System:
   -t,--threads INT [1]        Number of threads to use. Each sequence is cut into windows that the threads analyze in parallel and join where their paths meet (see --stream_stats). Lowered when fewer threads are predicted to be as fast for the input; see --force_threads
   --force_threads             Use all --threads even when fewer would be as fast for this input (by default the count is lowered to the fewest within 1% of the speed of all of them)
-  --matrix_buffer INT         Columns of the model matrix (sequence positions) each thread keeps in memory while the best path is still unsettled; inside repeats longer than that, ULTRA commits to the best path so far (a forced commit). A memory setting, not the length of the windows threads split a sequence into. Default: 2 x the smallest buffer the model allows (it grows with -p, -i and -d), at least 20000 columns (--mem shows the value and the memory). Memory grows with it, speed does not. It can change results only at forced commits (see --stream_stats)
+  --matrix_buffer INT         Columns of the model matrix (sequence positions) each thread keeps in memory while the best path is still unsettled; inside repeats longer than that, ULTRA commits to the best path so far (a forced commit). A memory setting, not the length of the windows threads split a sequence into. Default: 2 x the smallest buffer the model allows (it grows with -p, -i and -d), at least 20000 columns, and at most what the range of the scores allows with these settings (--mem shows the value and the memory). Memory grows with it, speed does not. It can change results only at forced commits (see --stream_stats)
   --stream_stats              Print diagnostics to stderr: forced commits (where --matrix_buffer may change results) and, with threads, the length of the windows and how their boundaries were joined
   --mem                       Print the estimated memory use of these settings and exit (give the input file too, so that --threads is planned as in the real run). Every run prints the same estimate to stderr
 
@@ -149,14 +152,15 @@ Supported by: NIH NIGMS P20GM103546 and NIH NHGRI U24HG010136
 /// - It changes results only through forced commits. With cuts inside indels
 ///   (`SequenceStream` case 2) the smallest buffer left none on 383 Mb of
 ///   human chromosomes at -p 100, chrX at -p 500 and two centromeric arrays
-///   at -p 1000; only synthetic runs where more than `MAX_CANDIDATES`
-///   alignments stay alive (a 16 kb poly-A) still force commits.
+///   at -p 1000. Since the paths of a homopolymer are kept too
+///   (`SequenceStream` case 2), none was left on synthetic arrays of up to
+///   3 Mb either.
 /// - Each commit has a fixed cost: at the smallest buffer runs took 2.5%
 ///   (-p 100) to 6% (-p 1000) longer than at 4 times it, at twice it 0.5%.
 /// - Below about -p 400 a column costs little (under 64 MB per thread for
 ///   `STREAM_DEFAULT_MIN_BUFFER` of them): the floor gives such runs more
-///   room (at -p 100 the poly-A above forces no commit with it). More columns
-///   did not make small -p faster (-p 10: 131072 columns as fast as 20000).
+///   room. More columns did not make small -p faster (-p 10: 131072 columns
+///   as fast as 20000).
 pub const STREAM_DEFAULT_BUFFER_MINIMUMS: u64 = 2;
 pub const STREAM_DEFAULT_MIN_BUFFER: i64 = 20000;
 
@@ -205,11 +209,13 @@ fn plan_gain_percent() -> String {
     format!("{}", (PLAN_MIN_GAIN * 100.0).round() as i64)
 }
 
-/// Which limit set the default `--matrix_buffer`.
+/// Which limit set the default `--matrix_buffer`: a multiple of the
+/// smallest, the floor, or the largest these settings allow (`Scores`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferLimit {
     Minimum,
     Floor,
+    Scores,
 }
 
 /// All ULTRA settings. Field names, types and defaults follow the C++ struct.
@@ -265,6 +271,11 @@ pub struct Settings {
     pub deprecated_read_all: bool,
     /// Print what the streams did to stderr.
     pub stream_stats: bool,
+    /// The most bytes of kept paths a `SequenceStream` may hold before it
+    /// forces a commit, in place of `stream_segment_budget`. Not an option:
+    /// for tests, which cannot reach the real budget (at least 256 MB) with a
+    /// small input. `None` keeps the real one.
+    pub segment_budget: Option<usize>,
     pub show_memory: bool,
 
     pub min_score: f32,
@@ -352,6 +363,7 @@ impl Default for Settings {
             matrix_buffer: -1,
             deprecated_read_all: false,
             stream_stats: false,
+            segment_budget: None,
             show_memory: false,
             min_score: -100.0_f64 as f32,
             min_length: 10,
@@ -1532,12 +1544,59 @@ impl Settings {
     /// `-i` and `-d` allow, or `STREAM_DEFAULT_MIN_BUFFER` columns if that is
     /// more, and which.
     pub fn default_matrix_buffer(&self) -> (i64, BufferLimit) {
-        let buffer = STREAM_DEFAULT_BUFFER_MINIMUMS.saturating_mul(self.stream_min_buffer()).min(i64::MAX as u64) as i64;
+        let mut buffer = STREAM_DEFAULT_BUFFER_MINIMUMS.saturating_mul(self.stream_min_buffer()).min(i64::MAX as u64) as i64;
+        let mut reason = BufferLimit::Minimum;
         if buffer < STREAM_DEFAULT_MIN_BUFFER {
-            (STREAM_DEFAULT_MIN_BUFFER, BufferLimit::Floor)
-        } else {
-            (buffer, BufferLimit::Minimum)
+            buffer = STREAM_DEFAULT_MIN_BUFFER;
+            reason = BufferLimit::Floor;
         }
+        // (A buffer past i32::MAX is an error, see assign_settings: the
+        // scores of such a -p are not worth computing.)
+        let most = if buffer <= i32::MAX as i64 { self.max_matrix_buffer() } else { buffer };
+        if buffer > most && most >= self.stream_min_buffer().min(i64::MAX as u64) as i64 {
+            buffer = most;
+            reason = BufferLimit::Scores;
+        }
+        (buffer, reason)
+    }
+
+    /// The largest `--matrix_buffer` whose scores stay in range with these
+    /// settings (see [`UModel::max_exact_columns`]).
+    pub fn max_matrix_buffer(&self) -> i64 {
+        let mut probe = UModel::scores_only(
+            self.max_period.wrapping_add(1) as i32,
+            self.max_insert as i32,
+            self.max_delete as i32,
+        );
+        self.configure_model(&mut probe);
+        let most = probe.max_exact_columns();
+        // SequenceStream's matrix has 3 more columns than the buffer
+        if most > 3 {
+            (most - 3).min(i64::MAX as u64) as i64
+        } else {
+            0
+        }
+    }
+
+    /// Sets `model`'s probabilities from these settings and computes its
+    /// scores.
+    pub fn configure_model(&self, model: &mut UModel) {
+        // Assigned before calculate_scores, which turns it into its log2.
+        model.period_decay = self.period_decay;
+
+        model.set_match_probabilities(self.match_probability);
+        model.set_atcg_probabilities(self.a_freq, self.t_freq, self.c_freq, self.g_freq);
+
+        model.tp_zero_to_match = self.transition_nr;
+        model.tp_match_to_zero = self.transition_rn;
+
+        model.tp_match_to_insertion = self.transition_ri;
+        model.tp_match_to_deletion = self.transition_rd;
+
+        model.tp_consecutive_insertion = self.transition_ii;
+        model.tp_consecutive_deletion = self.transition_dd;
+
+        model.calculate_scores();
     }
 
     /// Bytes of the matrix per kept column (see `UMatrix`: the score and
@@ -1704,37 +1763,12 @@ impl Settings {
         true
     }
 
-    /// Sets the matrix buffer and the base frequencies from the parsed
-    /// settings.
-    pub fn assign_settings(&mut self) {
+    /// Sets the base frequencies and the matrix buffer from the parsed
+    /// settings. An error if the buffer these settings need is more than
+    /// they allow.
+    pub fn assign_settings(&mut self) -> Result<(), UltraError> {
         if !self.mask_file.is_empty() {
             self.produce_mask = true;
-        }
-
-        let default_buffer = self.matrix_buffer == -1;
-        if default_buffer {
-            self.matrix_buffer = self.default_matrix_buffer().0;
-        }
-        let need = self.stream_min_buffer();
-        if self.matrix_buffer < need.min(i64::MAX as u64) as i64 {
-            if !default_buffer {
-                let _ = std::io::stdout().flush();
-                eprintln!(
-                    "Warning: --matrix_buffer {} raised to {}, the smallest these -p, -i and -d allow",
-                    self.matrix_buffer, need
-                );
-            }
-            self.matrix_buffer = need.min(i64::MAX as u64) as i64;
-        }
-        if self.matrix_buffer > i32::MAX as i64 - 3 {
-            let _ = std::io::stdout().flush();
-            eprintln!(
-                "Error: --period {} needs a matrix buffer of {} columns, more than the at most {} supported",
-                self.max_period,
-                self.matrix_buffer,
-                i32::MAX - 3
-            );
-            std::process::exit(USAGE_ERROR_CODE);
         }
 
         self.a_freq = (self.at as f64 / 2.0) as f32;
@@ -1753,9 +1787,51 @@ impl Settings {
             self.t_freq = self.acgt[3] / sum;
         }
 
+        // (The default buffer and its limit depend on the model's scores,
+        // which the frequencies above are part of.)
+        let default_buffer = self.matrix_buffer == -1;
+        if default_buffer {
+            self.matrix_buffer = self.default_matrix_buffer().0;
+        }
+        let need = self.stream_min_buffer();
+        if self.matrix_buffer < need.min(i64::MAX as u64) as i64 {
+            if !default_buffer {
+                let _ = std::io::stdout().flush();
+                eprintln!(
+                    "Warning: --matrix_buffer {} raised to {}, the smallest these -p, -i and -d allow",
+                    self.matrix_buffer, need
+                );
+            }
+            self.matrix_buffer = need.min(i64::MAX as u64) as i64;
+        }
+        if self.matrix_buffer > i32::MAX as i64 - 3 {
+            return Err(UltraError::new(format!(
+                "Error: --period {} needs a matrix buffer of {} columns, more than the at most {} supported",
+                self.max_period,
+                self.matrix_buffer,
+                i32::MAX - 3
+            )));
+        }
+        // The scores are 32-bit integers (see Score): how far they can move
+        // over the matrix depends on the probabilities and -p.
+        let most = self.max_matrix_buffer();
+        if self.matrix_buffer > most {
+            if most < need.min(i64::MAX as u64) as i64 {
+                return Err(UltraError::new(format!(
+                    "Error: -p {} needs a matrix buffer of at least {} columns, more than the {} these settings allow",
+                    self.max_period, need, most
+                )));
+            }
+            return Err(UltraError::new(format!(
+                "Error: --matrix_buffer {} is more than the {} columns these settings allow",
+                self.matrix_buffer, most
+            )));
+        }
+
         if self.no_split {
             self.max_split = 0;
         }
+        Ok(())
     }
 
     /// The memory a run takes, in bytes: the matrices of every thread and
@@ -1793,6 +1869,7 @@ impl Settings {
                     self.stream_min_buffer()
                 ),
                 BufferLimit::Floor => format!("default: at least {} columns", STREAM_DEFAULT_MIN_BUFFER),
+                BufferLimit::Scores => "default: the most these settings allow".to_string(),
             };
         }
 
@@ -1810,7 +1887,7 @@ impl Settings {
         ));
         s.push_str("----------------------------\n");
         s.push_str("*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end\n");
-        s.push_str("*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time\n");
+        s.push_str("*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time\n");
         if self.in_file.is_empty() && self.threads > 1 {
             s.push_str("*Give the input file too, so that --threads is planned as in the real run\n");
         }
@@ -2237,7 +2314,7 @@ mod tests {
             let mut s = Settings::new();
             let mut err = String::new();
             assert_eq!(s.try_parse_input(&argv(a), &mut err), Ok(true), "{:?}: {}", a, err);
-            s.assign_settings();
+            s.assign_settings().unwrap();
             // Planned as the C++ was, for an ex.fa of one short sequence
             let keep = std::mem::replace(&mut s.in_file, ex_fa.to_string());
             s.plan_threads();
@@ -2258,7 +2335,7 @@ mod tests {
         let mut err = String::new();
         let a = ["./ultra", "-o", "out \"1\".json", "C:\\data\\ex.fa"];
         assert_eq!(s.try_parse_input(&argv(&a), &mut err), Ok(true), "{err}");
-        s.assign_settings();
+        s.assign_settings().unwrap();
         let j = s.json_string();
         assert!(j.contains("\"in_file\": \"C:\\\\data\\\\ex.fa\",\n"), "{j}");
         assert!(j.contains("\"out_file\": \"out \\\"1\\\".json\",\n"), "{j}");
@@ -2275,7 +2352,7 @@ mod tests {
             let mut s = Settings::new();
             let mut err = String::new();
             assert_eq!(s.try_parse_input(&argv(a), &mut err), Ok(true), "{:?}: {}", a, err);
-            s.assign_settings();
+            s.assign_settings().unwrap();
             s.plan_threads();
             assert_eq!(s.memory_usage_string(), *expected, "memory for {:?}", a);
         }
@@ -2352,7 +2429,7 @@ mod tests {
         s.max_period = 1000;
         assert_eq!(s.default_matrix_buffer(), (2 * 8 * (3 * 1000 + 2 + 16), BufferLimit::Minimum));
         s.matrix_buffer = 7;
-        s.assign_settings();
+        s.assign_settings().unwrap();
         assert_eq!(s.matrix_buffer as u64, s.stream_min_buffer());
     }
 
@@ -2376,13 +2453,13 @@ mod tests {
         let mut s = Settings::new();
         let mut err = String::new();
         assert_eq!(s.try_parse_input(&argv(&["./ultra", "-t", "8", file]), &mut err), Ok(true));
-        s.assign_settings();
+        s.assign_settings().unwrap();
         assert!(s.plan_threads());
         // As the C++: two chunks of 10,000 are as fast as more
         assert_eq!((s.threads, s.threads_requested), (2, 8));
         let mut s = Settings::new();
         assert_eq!(s.try_parse_input(&argv(&["./ultra", "-t", "8", "--force_threads", file]), &mut err), Ok(true));
-        s.assign_settings();
+        s.assign_settings().unwrap();
         assert!(!s.plan_threads());
         assert_eq!((s.threads, s.threads_requested), (8, 8));
         assert!(s.stream_chunk > 0);
@@ -3972,7 +4049,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -3987,7 +4064,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 1.7 MB to 257.7 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4002,7 +4079,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 1.7 MB to 257.7 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4017,7 +4094,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 5.5 MB to 261.5 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4032,7 +4109,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 23.9 MB to 279.9 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4047,7 +4124,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 46.0 MB to 302.0 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4062,7 +4139,7 @@ Paths kept per thread inside satellite arrays: up to 4.32 GB
 Estimated memory: 1.08 GB to 5.40 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4077,7 +4154,7 @@ Paths kept per thread inside satellite arrays: up to 11.97 GB
 Estimated memory: 2.99 GB to 14.96 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4092,7 +4169,7 @@ Paths kept per thread inside satellite arrays: up to 47.78 GB
 Estimated memory: 11.95 GB to 59.72 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4107,7 +4184,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 87.8 MB to 1.09 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4122,7 +4199,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 2.1 MB to 258.1 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4137,7 +4214,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4152,7 +4229,7 @@ Paths kept per thread inside satellite arrays: up to 2.34 GB
 Estimated memory: 630.5 MB to 2.96 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4167,7 +4244,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 1.3 MB to 257.3 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4182,7 +4259,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 352 KB to 256.3 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4197,7 +4274,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 1.05 GB to 1.80 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4212,7 +4289,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.3 MB to 272.3 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -4227,7 +4304,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 141.4 MB to 2.14 GB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),

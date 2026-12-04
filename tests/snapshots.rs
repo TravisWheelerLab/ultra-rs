@@ -13,9 +13,9 @@
 //! cases every number is blanked before comparing.
 //!
 //! Thread-count cases store the output of `-t 1` and check that `-t 2`, `-t 4`
-//! and `-t 16` write the same files up to float rounding: ULTRA 1.4 joins the
-//! threads' parts of a sequence where their paths meet, so every number with
-//! a decimal point (scores and score changes) is blanked before comparing.
+//! and `-t 16` write the same files, byte for byte: ULTRA 1.4 joins the
+//! threads' parts of a sequence where their paths meet, and since 1.4.1 its
+//! scores are exact integers, so the joins change nothing.
 
 mod common {
     pub mod snapshot;
@@ -365,29 +365,6 @@ fn shape(text: &str) -> String {
     out
 }
 
-/// Blanks every number with a decimal point (scores, score changes).
-fn blank_floats(text: &[u8]) -> String {
-    let text = String::from_utf8_lossy(text);
-    let b = text.as_bytes();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < b.len() {
-        // a run of digits, '-' and '.' that holds a '.'
-        let start = i;
-        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' || b[i] == b'-') {
-            i += 1;
-        }
-        if i > start {
-            let run = &text[start..i];
-            out.push_str(if run.contains('.') && run.bytes().any(|c| c.is_ascii_digit()) { "#" } else { run });
-            continue;
-        }
-        out.push(b[i] as char);
-        i += 1;
-    }
-    out
-}
-
 /// Runs one case and compares it with its stored file. Returns a description
 /// of every difference found.
 fn check(case: &Case) -> Vec<String> {
@@ -415,10 +392,7 @@ fn check(case: &Case) -> Vec<String> {
         let mut t_args = case.args.clone();
         t_args[1] = t.to_string();
         let other = run(&base.join(format!("t{t}")), &input_path, &t_args, case.with_input);
-        let blanked = |o: &Outcome| -> BTreeMap<String, String> {
-            o.files.iter().map(|(n, d)| (n.clone(), blank_floats(d))).collect()
-        };
-        let (want, got) = (blanked(&outcome), blanked(&other));
+        let (want, got) = (&outcome.files, &other.files);
         if other.code != outcome.code || got != want {
             let names: BTreeSet<&String> = want.keys().chain(got.keys()).collect();
             let differing: Vec<&&String> = names.iter().filter(|n| want.get(**n) != got.get(**n)).collect();

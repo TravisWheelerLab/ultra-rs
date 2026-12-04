@@ -13,7 +13,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== file masked.fa ====
 >ends in a repeat
@@ -51,28 +51,28 @@ CGTTATTTGAGACACACAATTTGGTCTACAGATGACTTAATCGGAAAAACTACTCAACAG
 "Start": 118,
 "Length": 128,
 "Period": 3,
-"Score": 167.321274,
+"Score": 167.351562,
 "Consensus": "AGC"},
 
 {"SequenceName": "iupac digits and a comment before the repeat",
 "Start": 89,
 "Length": 128,
 "Period": 7,
-"Score": 153.223663,
+"Score": 153.252930,
 "Consensus": "ACAGATT"},
 
 {"SequenceName": "two repeats around an N run",
 "Start": 58,
 "Length": 62,
 "Period": 2,
-"Score": 72.084709,
+"Score": 72.098633,
 "Consensus": "GT"},
 
 {"SequenceName": "two repeats around an N run",
 "Start": 160,
 "Length": 60,
 "Period": 5,
-"Score": 64.634491,
+"Score": 64.647461,
 "Consensus": "AAGGC"}]
 }
 \ no newline at end

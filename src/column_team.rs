@@ -150,8 +150,10 @@ impl ColumnTeam {
     }
 
     /// The model's thread: runs `work` on itself and the helpers that join.
-    /// Only one thread may call it, and not while it runs.
-    pub fn run(&self, work: &Work<'_>) {
+    /// Only one thread may call it, and not while it runs: crate-private,
+    /// because that is not checked (each team belongs to one model, whose
+    /// `&mut self` methods are the only callers).
+    pub(crate) fn run(&self, work: &Work<'_>) {
         let h = self.helpers.load(Ordering::Acquire);
         if h == 0 {
             work(0, 1);

@@ -166,40 +166,35 @@ pub fn on_write_error(e: &io::Error) -> ! {
     std::process::exit(255);
 }
 
-/// Set by [`guard_closed_stdout`]: the process started with stdout closed.
+/// Set by [`note_closed_stdout`]: the process started with stdout closed.
 static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
 
-/// Notes whether the process started with stdout (descriptor 1) closed, as
-/// in `ultra in.fa >&-`. Rust's runtime then opens /dev/null on it, read and
-/// write, before `main`, so the output would be lost and the run would end
-/// with status 0; with this, writes to stdout through [`StdoutChecked`] fail
-/// with EBADF, as the C++'s do. Stdout redirected to /dev/null by a shell is
-/// opened write only, so it is told apart by a read: a read from it fails.
-/// Call it first thing in `main`.
-pub fn guard_closed_stdout() {
+/// Notes whether descriptor 1 (stdout) is closed, as in `ultra in.fa >&-`.
+/// Rust's runtime opens /dev/null on a closed descriptor 1 before `main`, so
+/// the output would be lost and the run would end with status 0; noted
+/// here, writes to stdout through [`StdoutChecked`] fail with EBADF instead,
+/// as the C++'s do. It must run before the runtime does that: the `ultra`
+/// program calls it from a constructor (see `main.rs`). Once the runtime has
+/// opened /dev/null, a closed stdout looks like one opened on /dev/null on
+/// purpose (`1<>/dev/null`, or Python's `subprocess.DEVNULL`).
+pub fn note_closed_stdout() {
     #[cfg(unix)]
     {
-        use std::io::Read;
-        use std::mem::ManuallyDrop;
-        use std::os::fd::FromRawFd;
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        let (Ok(out), Ok(null)) = (std::fs::metadata("/dev/fd/1"), std::fs::metadata("/dev/null")) else {
-            return;
-        };
-        if !out.file_type().is_char_device() || out.rdev() != null.rdev() {
-            return;
+        extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
-        // SAFETY: descriptor 1 is open (the metadata above came from it), and
-        // ManuallyDrop leaves it open.
-        let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
-        if f.read(&mut [0u8; 1]).is_ok() {
+        // F_GETFD, the same number on Linux, the BSDs and macOS
+        const F_GETFD: i32 = 1;
+        // SAFETY: fcntl(F_GETFD) only reads the descriptor's flags, and
+        // fails (-1, EBADF) if it is not open.
+        if unsafe { fcntl(1, F_GETFD) } == -1 {
             STDOUT_CLOSED.store(true, Ordering::Relaxed);
         }
     }
 }
 
 /// `io::stdout()`, except that every write fails with EBADF if the process
-/// started with stdout closed (see [`guard_closed_stdout`]).
+/// started with stdout closed (see [`note_closed_stdout`]).
 pub struct StdoutChecked;
 
 impl StdoutChecked {

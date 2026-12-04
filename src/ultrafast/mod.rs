@@ -297,10 +297,10 @@ pub fn run_ultra(input: &str, period: usize, threads: usize) -> anyhow::Result<V
     if s.try_parse_input(&argv, &mut err) != Ok(true) {
         anyhow::bail!("ULTRA rejected its settings ({}): {}", argv.join(" "), err.trim_end());
     }
-    s.assign_settings();
+    s.assign_settings().map_err(|e| anyhow::anyhow!("ULTRA settings ({}): {e}", argv.join(" ")))?;
     let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     {
-        let mut u = Ultra::new(&s);
+        let mut u = Ultra::new(&s).map_err(|e| anyhow::anyhow!("ULTRA on {input}: {e}"))?;
         // the JSON writer would print to stdout; collect instead
         u.writers = vec![Box::new(Collect(got.clone()))];
         u.analyze_file()
@@ -1282,9 +1282,9 @@ mod tests {
         use crate::{cli::Settings, repeat::RepeatRegion, ultra::Ultra};
         let mut s = Settings::new();
         s.run_without_reader = true;
-        s.assign_settings();
+        s.assign_settings().unwrap();
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut u = Ultra::new(&s);
+        let mut u = Ultra::new(&s).unwrap();
         u.writers = vec![Box::new(super::Collect(got.clone()))];
         u.outs.truncate(1);
         let mut r = Box::new(RepeatRegion::new());

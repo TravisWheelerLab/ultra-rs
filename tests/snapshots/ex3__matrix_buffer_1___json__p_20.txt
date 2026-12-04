@@ -56,77 +56,77 @@ status: 0
 "Start": 49,
 "Length": 126,
 "Period": 16,
-"Score": 7.394301,
+"Score": 7.411133,
 "Consensus": "AATATTCTTAATATTT"},
 
 {"SequenceName": "80_AT",
 "Start": 872,
 "Length": 66,
 "Period": 8,
-"Score": 6.588264,
+"Score": 6.597656,
 "Consensus": "AATTATAT"},
 
 {"SequenceName": "80_AT",
 "Start": 1023,
 "Length": 44,
 "Period": 6,
-"Score": 7.820900,
+"Score": 7.827148,
 "Consensus": "AAAATT"},
 
 {"SequenceName": "80_AT",
 "Start": 2248,
 "Length": 43,
 "Period": 2,
-"Score": 7.299062,
+"Score": 7.305664,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 3070,
 "Length": 30,
 "Period": 1,
-"Score": 5.271005,
+"Score": 5.275391,
 "Consensus": "T"},
 
 {"SequenceName": "80_AT",
 "Start": 3318,
 "Length": 46,
 "Period": 8,
-"Score": 4.651586,
+"Score": 4.658203,
 "Consensus": "AATCAATT"},
 
 {"SequenceName": "80_AT",
 "Start": 3870,
 "Length": 95,
 "Period": 15,
-"Score": 10.716119,
+"Score": 10.729492,
 "Consensus": "AAATTTATATATATT"},
 
 {"SequenceName": "80_AT",
 "Start": 4356,
 "Length": 44,
 "Period": 10,
-"Score": 9.907643,
+"Score": 9.914062,
 "Consensus": "AAAATTATAT"},
 
 {"SequenceName": "80_AT",
 "Start": 4404,
 "Length": 131,
 "Period": 5,
-"Score": 160.487762,
+"Score": 160.518555,
 "Consensus": "AAAGC"},
 
 {"SequenceName": "80_AT",
 "Start": 4557,
 "Length": 33,
 "Period": 3,
-"Score": 6.151413,
+"Score": 6.156250,
 "Consensus": "AAT"},
 
 {"SequenceName": "80_AT",
 "Start": 4938,
 "Length": 61,
 "Period": 6,
-"Score": 5.707756,
+"Score": 5.716797,
 "Consensus": "AAAAAT",
 "SubRepeats": [{"Start": 0,
 "Consensus": "**ATAA"},
@@ -137,21 +137,21 @@ status: 0
 "Start": 5413,
 "Length": 100,
 "Period": 13,
-"Score": 10.966127,
+"Score": 10.980469,
 "Consensus": "AAAATTAATAATT"},
 
 {"SequenceName": "80_AT",
 "Start": 7848,
 "Length": 59,
 "Period": 17,
-"Score": 7.831889,
+"Score": 7.839844,
 "Consensus": "AAATAGTGTTTAATACT"},
 
 {"SequenceName": "80_AT",
 "Start": 8406,
 "Length": 728,
 "Period": 7,
-"Score": 954.469177,
+"Score": 954.644531,
 "Consensus": "AAAATAC"}]
 }----------------------------
 Annotation Coverage: 0.1640 (1606 / 9791)
@@ -166,5 +166,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 130 KB to 256.1 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

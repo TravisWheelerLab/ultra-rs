@@ -13,7 +13,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== file out.bed ====
 crlf	0	306	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
@@ -34,35 +34,35 @@ no	0	54	CCGGGG
 "Start": 0,
 "Length": 306,
 "Period": 51,
-"Score": 342.738770,
+"Score": 342.800781,
 "Consensus": "AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG"},
 
 {"SequenceName": "crlf record with windows line endings",
 "Start": 12,
 "Length": 32,
 "Period": 3,
-"Score": 30.019938,
+"Score": 30.026367,
 "Consensus": "AGC"},
 
 {"SequenceName": "blank lines and comments",
 "Start": 0,
 "Length": 49,
 "Period": 7,
-"Score": 46.623821,
+"Score": 46.633789,
 "Consensus": "ACAGATT"},
 
 {"SequenceName": "blank lines and comments",
 "Start": 49,
 "Length": 48,
 "Period": 6,
-"Score": 55.323967,
+"Score": 55.333984,
 "Consensus": "AGGGTT"},
 
 {"SequenceName": "dup",
 "Start": 0,
 "Length": 58,
 "Period": 2,
-"Score": 68.600380,
+"Score": 68.613281,
 "Consensus": "AT",
 "SubRepeats": [{"Start": 0,
 "Consensus": "AT"},
@@ -73,7 +73,7 @@ no	0	54	CCGGGG
 "Start": 0,
 "Length": 59,
 "Period": 1,
-"Score": 74.106461,
+"Score": 74.120117,
 "Consensus": "A",
 "SubRepeats": [{"Start": 0,
 "Consensus": "A"},
@@ -84,42 +84,42 @@ no	0	54	CCGGGG
 "Start": 15,
 "Length": 24,
 "Period": 4,
-"Score": 5.757770,
+"Score": 5.762695,
 "Consensus": "ACGT"},
 
 {"SequenceName": "iupac and junk",
 "Start": 39,
 "Length": 55,
 "Period": 3,
-"Score": 41.744789,
+"Score": 41.757812,
 "Consensus": "AGC"},
 
 {"SequenceName": "iupac and junk",
 "Start": 93,
 "Length": 56,
 "Period": 2,
-"Score": 61.118355,
+"Score": 61.131836,
 "Consensus": "GT"},
 
 {"SequenceName": "one very long line",
 "Start": 2000,
 "Length": 601,
 "Period": 5,
-"Score": 794.641235,
+"Score": 794.786133,
 "Consensus": "AAGGC"},
 
 {"SequenceName": "one very long line",
 "Start": 5000,
 "Length": 900,
 "Period": 3,
-"Score": 1201.269043,
+"Score": 1201.487305,
 "Consensus": "CTT"},
 
 {"SequenceName": "no trailing newline",
 "Start": 0,
 "Length": 54,
 "Period": 6,
-"Score": 63.420166,
+"Score": 63.431641,
 "Consensus": "CCGGGG"}]
 }
 \ no newline at end

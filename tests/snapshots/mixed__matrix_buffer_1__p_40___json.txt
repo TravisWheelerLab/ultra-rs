@@ -56,63 +56,63 @@ status: 0
 "Start": 1832,
 "Length": 163,
 "Period": 6,
-"Score": 137.788773,
+"Score": 137.822266,
 "Consensus": "CGGCGT"},
 
 {"SequenceName": "seq0 synthetic sequence 0",
 "Start": 2630,
 "Length": 26,
 "Period": 2,
-"Score": 19.912888,
+"Score": 19.917969,
 "Consensus": "CG"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
 "Start": 864,
 "Length": 78,
 "Period": 7,
-"Score": 73.285416,
+"Score": 73.301758,
 "Consensus": "ACCCGTT"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
 "Start": 1386,
 "Length": 20,
 "Period": 6,
-"Score": 9.077904,
+"Score": 9.081055,
 "Consensus": "ACTCAG"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
-"Start": 3683,
-"Length": 139,
+"Start": 3682,
+"Length": 140,
 "Period": 40,
-"Score": 8.383162,
+"Score": 8.394531,
 "Consensus": "AAATCTCATATTGCTGAACTCTCGTGTCAGCGATCCAAGC"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
 "Start": 4078,
 "Length": 192,
 "Period": 40,
-"Score": 7.195113,
+"Score": 7.250000,
 "Consensus": "AAAGCAAATCTCATATTGCTGAACTCAAGATTCTCGTGTC"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
 "Start": 4742,
 "Length": 344,
 "Period": 40,
-"Score": 28.314667,
+"Score": 28.386719,
 "Consensus": "AACTCAAGATTCTCGTGTCAGCGATCATCTCATATTGCTG"},
 
 {"SequenceName": "seq1 synthetic sequence 1",
 "Start": 5273,
 "Length": 22,
 "Period": 6,
-"Score": 11.818413,
+"Score": 11.821289,
 "Consensus": "ATTTGT"},
 
 {"SequenceName": "seq2 synthetic sequence 2",
 "Start": 3027,
 "Length": 331,
 "Period": 7,
-"Score": 351.945160,
+"Score": 352.017578,
 "Consensus": "AGGCCTC",
 "SubRepeats": [{"Start": 0,
 "Consensus": "CTGTTGG"},
@@ -123,24 +123,24 @@ status: 0
 "Start": 843,
 "Length": 98,
 "Period": 3,
-"Score": 107.957436,
+"Score": 107.979492,
 "Consensus": "ACT"},
 
 {"SequenceName": "seq3 synthetic sequence 3",
 "Start": 1067,
 "Length": 93,
 "Period": 3,
-"Score": 90.196716,
+"Score": 90.216797,
 "Consensus": "GTT"},
 
 {"SequenceName": "seq3 synthetic sequence 3",
 "Start": 2223,
 "Length": 402,
 "Period": 33,
-"Score": 325.959686,
+"Score": 326.037109,
 "Consensus": "AAAAACTATTGGCATTTAATCTCTGACCAATAC"}]
 }----------------------------
-Annotation Coverage: 0.1369 (1908 / 13934)
+Annotation Coverage: 0.1370 (1909 / 13934)
 ==== stderr ====
 Warning: --matrix_buffer 1 raised to 1104, the smallest these -p, -i and -d allow
 ----------------------------
@@ -152,5 +152,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 405 KB to 256.4 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

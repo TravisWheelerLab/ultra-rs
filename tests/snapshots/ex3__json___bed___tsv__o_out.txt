@@ -13,7 +13,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== file out.bed ====
 80_AT	49	175	AATATTCTTAATATTT
@@ -35,70 +35,70 @@ Estimated memory: 16.2 MB to 272.2 MB
 "Start": 49,
 "Length": 126,
 "Period": 16,
-"Score": 7.345970,
+"Score": 7.362305,
 "Consensus": "AATATTCTTAATATTT"},
 
 {"SequenceName": "80_AT",
 "Start": 872,
 "Length": 66,
 "Period": 8,
-"Score": 6.540065,
+"Score": 6.548828,
 "Consensus": "AATTATAT"},
 
 {"SequenceName": "80_AT",
 "Start": 1023,
 "Length": 44,
 "Period": 6,
-"Score": 7.772570,
+"Score": 7.778320,
 "Consensus": "AAAATT"},
 
 {"SequenceName": "80_AT",
 "Start": 2248,
 "Length": 43,
 "Period": 2,
-"Score": 7.250463,
+"Score": 7.256836,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 3070,
 "Length": 30,
 "Period": 1,
-"Score": 5.222660,
+"Score": 5.226562,
 "Consensus": "T"},
 
 {"SequenceName": "80_AT",
 "Start": 3870,
 "Length": 95,
 "Period": 15,
-"Score": 10.664852,
+"Score": 10.680664,
 "Consensus": "AAATTTATATATATT"},
 
 {"SequenceName": "80_AT",
 "Start": 4356,
 "Length": 44,
 "Period": 10,
-"Score": 9.859287,
+"Score": 9.865234,
 "Consensus": "AAAATTATAT"},
 
 {"SequenceName": "80_AT",
 "Start": 4404,
 "Length": 131,
 "Period": 5,
-"Score": 160.439423,
+"Score": 160.469727,
 "Consensus": "AAAGC"},
 
 {"SequenceName": "80_AT",
 "Start": 4557,
 "Length": 33,
 "Period": 3,
-"Score": 6.103081,
+"Score": 6.107422,
 "Consensus": "AAT"},
 
 {"SequenceName": "80_AT",
 "Start": 4938,
 "Length": 61,
 "Period": 6,
-"Score": 5.657005,
+"Score": 5.667969,
 "Consensus": "AAAAAT",
 "SubRepeats": [{"Start": 0,
 "Consensus": "**ATAA"},
@@ -109,21 +109,21 @@ Estimated memory: 16.2 MB to 272.2 MB
 "Start": 5413,
 "Length": 100,
 "Period": 13,
-"Score": 10.913597,
+"Score": 10.931641,
 "Consensus": "AAAATTAATAATT"},
 
 {"SequenceName": "80_AT",
 "Start": 7848,
 "Length": 59,
 "Period": 17,
-"Score": 7.783516,
+"Score": 7.791016,
 "Consensus": "AAATAGTGTTTAATACT"},
 
 {"SequenceName": "80_AT",
 "Start": 8406,
 "Length": 728,
 "Period": 7,
-"Score": 954.420898,
+"Score": 954.595703,
 "Consensus": "AAAATAC"}]
 }
 \ no newline at end
@@ -180,16 +180,16 @@ Estimated memory: 16.2 MB to 272.2 MB
 }}
 ==== file out.tsv ====
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	49	175	16	7.345970	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
-80_AT	872	938	8	6.540065	AATTATAT	1	0	AATTATAT
-80_AT	1023	1067	6	7.772570	AAAATT	1	0	AAAATT
-80_AT	2248	2291	2	7.250463	AT	1	0	AT
-80_AT	3070	3100	1	5.222660	T	1	0	T
-80_AT	3870	3965	15	10.664852	AAATTTATATATATT	1	0	AAATTTATATATATT
-80_AT	4356	4400	10	9.859287	AAAATTATAT	1	0	AAAATTATAT
-80_AT	4404	4535	5	160.439423	AAAGC	1	0	AAAGC
-80_AT	4557	4590	3	6.103081	AAT	1	0	AAT
-80_AT	4938	4999	6	5.657005	AAAAAT	2	0,31	**ATAA,**C*AA
-80_AT	5413	5513	13	10.913597	AAAATTAATAATT	1	0	AAAATTAATAATT
-80_AT	7848	7907	17	7.783516	AAATAGTGTTTAATACT	1	0	AAATAGTGTTTAATACT
-80_AT	8406	9134	7	954.420898	AAAATAC	1	0	AAAATAC
+80_AT	49	175	16	7.362305	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
+80_AT	872	938	8	6.548828	AATTATAT	1	0	AATTATAT
+80_AT	1023	1067	6	7.778320	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.256836	AT	1	0	AT
+80_AT	3070	3100	1	5.226562	T	1	0	T
+80_AT	3870	3965	15	10.680664	AAATTTATATATATT	1	0	AAATTTATATATATT
+80_AT	4356	4400	10	9.865234	AAAATTATAT	1	0	AAAATTATAT
+80_AT	4404	4535	5	160.469727	AAAGC	1	0	AAAGC
+80_AT	4557	4590	3	6.107422	AAT	1	0	AAT
+80_AT	4938	4999	6	5.667969	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	5413	5513	13	10.931641	AAAATTAATAATT	1	0	AAAATTAATAATT
+80_AT	7848	7907	17	7.791016	AAATAGTGTTTAATACT	1	0	AAATAGTGTTTAATACT
+80_AT	8406	9134	7	954.595703	AAAATAC	1	0	AAAATAC

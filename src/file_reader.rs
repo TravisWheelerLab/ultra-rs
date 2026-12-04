@@ -24,6 +24,7 @@
 //! timing-dependent in the C++. Nothing reads per-window state that survives
 //! reuse.
 
+use crate::error::UltraError;
 use crate::fasta_reader::FASTAReader;
 use crate::sequence_window::SequenceWindow;
 
@@ -50,27 +51,24 @@ pub struct FileReader {
 
 impl FileReader {
     /// Opens a FASTA file with a pool of `m_windows` windows of up to
-    /// `m_seq_length` symbols. Exits with status 255 if the file cannot be
-    /// opened (see [`FASTAReader::new`]).
-    pub fn new(fasta_file_path: &str, m_windows: i32, m_seq_length: u64, mthread: bool) -> Self {
-        let mut fasta_reader = FASTAReader::new(fasta_file_path, m_windows, m_seq_length);
+    /// `m_seq_length` symbols. An error if the file cannot be opened (see
+    /// [`FASTAReader::new`]).
+    pub fn new(fasta_file_path: &str, m_windows: i32, m_seq_length: u64, mthread: bool) -> Result<Self, UltraError> {
+        let mut fasta_reader = FASTAReader::new(fasta_file_path, m_windows, m_seq_length)?;
         fasta_reader.multithread = mthread;
-        FileReader {
+        Ok(FileReader {
             max_windows: m_windows,
             max_seq_length: m_seq_length,
             multithread: mthread,
             format: FileType::Fasta,
             fasta_reader,
-        }
+        })
     }
 
     pub fn get_ready_window(&mut self) -> Option<Box<SequenceWindow>> {
-        if self.format == FileType::Fasta {
-            self.fasta_reader.get_ready_window()
-        } else {
-            eprint!("Error: invalid input format type\n");
-            std::process::exit(255);
-        }
+        // (new only makes FASTA readers)
+        assert!(self.format == FileType::Fasta, "Error: invalid input format type");
+        self.fasta_reader.get_ready_window()
     }
 
     pub fn add_ready_window(&mut self, window: Box<SequenceWindow>) -> bool {
@@ -174,7 +172,7 @@ mod tests {
 
     fn dump(contents: &[u8], max_windows: i32, max_seq: u64) -> Vec<String> {
         let tmp = TempFasta::new("file", contents);
-        let mut reader = FileReader::new(tmp.path(), max_windows, max_seq, false);
+        let mut reader = FileReader::new(tmp.path(), max_windows, max_seq, false).unwrap();
         reader.fasta_reader.shuffle = false;
         reader.fill_windows();
         let mut out = Vec::new();
@@ -210,7 +208,7 @@ mod tests {
     #[test]
     fn state_queries_follow_the_fasta_reader() {
         let tmp = TempFasta::new("state", b">s\nACGT\n");
-        let mut reader = FileReader::new(tmp.path(), 2, 3, true);
+        let mut reader = FileReader::new(tmp.path(), 2, 3, true).unwrap();
         assert_eq!(reader.format, FileType::Fasta);
         assert!(reader.fasta_reader.multithread);
         assert!(!reader.done_reading_file());

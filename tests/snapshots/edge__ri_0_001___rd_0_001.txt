@@ -52,18 +52,18 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-crlf	0	306	51	357.730072	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
-crlf	10	44	3	31.681917	AGC	1	0	AGC
-blank	0	49	7	49.043659	ACAGATT	1	0	ACAGATT
-blank	49	97	6	57.743828	AGGGTT	1	0	AGGGTT
-dup	0	58	2	71.846497	AT	2	0,34	AT,CG
-dup	0	59	1	77.470634	A	2	0,36	A,C
-iupac	15	39	4	6.879160	ACGT	1	0	ACGT
-iupac	39	94	3	44.754822	AGC	1	0	AGC
-iupac	93	149	2	64.246468	GT	1	0	GT
-one	2000	2601	5	829.758667	AAGGC	1	0	AAGGC
-one	5000	5900	3	1254.194824	CTT	1	0	CTT
-no	0	54	6	66.194122	CCGGGG	1	0	CCGGGG
+crlf	0	306	51	357.683594	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
+crlf	10	44	3	31.675781	AGC	1	0	AGC
+blank	0	49	7	49.036133	ACAGATT	1	0	ACAGATT
+blank	49	97	6	57.736328	AGGGTT	1	0	AGGGTT
+dup	0	58	2	71.835938	AT	2	0,34	AT,CG
+dup	0	59	1	77.459961	A	2	0,36	A,C
+iupac	15	39	4	6.875977	ACGT	1	0	ACGT
+iupac	39	94	3	44.746094	AGC	1	0	AGC
+iupac	93	149	2	64.237305	GT	1	0	GT
+one	2000	2601	5	829.649414	AAGGC	1	0	AAGGC
+one	5000	5900	3	1253.987305	CTT	1	0	CTT
+no	0	54	6	66.185547	CCGGGG	1	0	CCGGGG
 ----------------------------
 Annotation Coverage: 0.2271 (2209 / 9726)
 ==== stderr ====
@@ -76,5 +76,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

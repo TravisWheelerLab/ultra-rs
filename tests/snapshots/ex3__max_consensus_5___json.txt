@@ -56,70 +56,70 @@ status: 0
 "Start": 49,
 "Length": 126,
 "Period": 16,
-"Score": 7.345970,
+"Score": 7.362305,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 872,
 "Length": 66,
 "Period": 8,
-"Score": 6.540065,
+"Score": 6.548828,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 1023,
 "Length": 44,
 "Period": 6,
-"Score": 7.772570,
+"Score": 7.778320,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 2248,
 "Length": 43,
 "Period": 2,
-"Score": 7.250463,
+"Score": 7.256836,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 3070,
 "Length": 30,
 "Period": 1,
-"Score": 5.222660,
+"Score": 5.226562,
 "Consensus": "T"},
 
 {"SequenceName": "80_AT",
 "Start": 3870,
 "Length": 95,
 "Period": 15,
-"Score": 10.664852,
+"Score": 10.680664,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 4356,
 "Length": 44,
 "Period": 10,
-"Score": 9.859287,
+"Score": 9.865234,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 4404,
 "Length": 131,
 "Period": 5,
-"Score": 160.439423,
+"Score": 160.469727,
 "Consensus": "AAAGC"},
 
 {"SequenceName": "80_AT",
 "Start": 4557,
 "Length": 33,
 "Period": 3,
-"Score": 6.103081,
+"Score": 6.107422,
 "Consensus": "AAT"},
 
 {"SequenceName": "80_AT",
 "Start": 4938,
 "Length": 61,
 "Period": 6,
-"Score": 5.657005,
+"Score": 5.667969,
 "Consensus": ".",
 "SubRepeats": [{"Start": 0,
 "Consensus": "."},
@@ -130,21 +130,21 @@ status: 0
 "Start": 5413,
 "Length": 100,
 "Period": 13,
-"Score": 10.913597,
+"Score": 10.931641,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 7848,
 "Length": 59,
 "Period": 17,
-"Score": 7.783516,
+"Score": 7.791016,
 "Consensus": "."},
 
 {"SequenceName": "80_AT",
 "Start": 8406,
 "Length": 728,
 "Period": 7,
-"Score": 954.420898,
+"Score": 954.595703,
 "Consensus": "."}]
 }----------------------------
 Annotation Coverage: 0.1593 (1560 / 9791)
@@ -158,5 +158,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

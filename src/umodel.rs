@@ -2,18 +2,21 @@
 //! recurrence that fills the [`UMatrix`]. Port of `umodel.hpp` /
 //! `umodel.cpp`.
 //!
-//! Floating point mirrors the C++ Release build exactly. Every `log2` call in
-//! `umodel.cpp` resolves to the C `double log2(double)` (the object file calls
-//! `log2`, never `log2f`), so float arguments are widened, the log is taken in
-//! double, and the result is narrowed when stored into a float.
+//! Scores are integers in units of 1/1024 bit ([`Score`]): the
+//! probabilities are floats, their logs are taken in double (as the C++'s
+//! `log2` calls are) and rounded once, and every sum after that is exact.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::column_team::{spin_pause, CachePadded, ColumnTeam};
+use crate::error::UltraError;
 use crate::sequence_window::SequenceWindow;
 use crate::symbol::Symbol;
-use crate::umatrix::{Cell, UMatrix, CT_BACKGROUND, CT_DELETION, CT_INSERTION, CT_MATCH, NEG_INF_F32};
+use crate::umatrix::{
+    Cell, Score, UMatrix, CT_BACKGROUND, CT_DELETION, CT_INSERTION, CT_MATCH, NEG_INF, SCORE_SCALE,
+    ZERO_PROBABILITY_BITS, MAX_SCORE_ABOVE, MAX_SCORE_BELOW,
+};
 
 /// C `log2(double)` applied to a float argument, as `umodel.cpp` does.
 #[inline(always)]
@@ -25,11 +28,11 @@ fn log2d(x: f64) -> f64 {
 #[inline(always)]
 fn emission_score(
     seq: &[Symbol],
-    mscore: &[[f32; 5]; 5],
-    bscore: &[f32; 5],
+    mscore: &[[Score; 5]; 5],
+    bscore: &[Score; 5],
     index: i32,
     order: i32,
-) -> f32 {
+) -> Score {
     let s1 = seq[index as usize] as usize;
     let s2 = seq[(index - order) as usize] as usize;
     mscore[s2][s1] - bscore[s1]
@@ -40,16 +43,31 @@ fn emission_score(
 #[inline(always)]
 fn previous_emission_score(
     seq: &[Symbol],
-    mscore: &[[f32; 5]; 5],
-    bscore: &[f32; 5],
+    mscore: &[[Score; 5]; 5],
+    bscore: &[Score; 5],
     index: i32,
     order: i32,
     d: i32,
-) -> f32 {
+) -> Score {
     let p = index - d;
     let b = bscore[seq[p as usize] as usize];
     let v = mscore[seq[(p - order) as usize] as usize][seq[p as usize] as usize];
     v - b
+}
+
+/// `t * n`, for a transition score `t` taken `n` times (C++ `UModel::Times`).
+#[inline(always)]
+pub fn times(t: Score, n: i64) -> Score {
+    (t as i64 * n) as Score
+}
+
+/// log2 of a probability (or ratio of probabilities) in score units: rounded
+/// to the nearest unit, and a probability of 0 at [`ZERO_PROBABILITY_BITS`].
+fn quantise(bits: f64) -> Score {
+    // also -inf and NaN (0 / 0)
+    let bits = if bits > ZERO_PROBABILITY_BITS { bits } else { ZERO_PROBABILITY_BITS };
+    // C llround: halves away from zero, as f64::round
+    (bits * SCORE_SCALE).round() as i64 as Score
 }
 
 /// Emission scores by sequence position for the steady-state column. Every
@@ -66,33 +84,33 @@ fn previous_emission_score(
 /// cached values are therefore always those the general path would compute
 /// from the live sequence, whatever the caller does between columns
 /// (writing symbols as it goes, or a new window without
-/// `restart_matrix`). Everything is refilled when any bit of `mscore` or
-/// `bscore` changes.
+/// `restart_matrix`). Everything is refilled when `mscore` or `bscore`
+/// changes.
 #[derive(Debug, Clone, Default)]
 pub struct PositionEmissions {
-    /// Bits of the `mscore` and `bscore` the values were computed from.
-    mscore_bits: [[u32; 5]; 5],
-    bscore_bits: [u32; 5],
-    diff: [[f32; 5]; 5],
+    /// The `mscore` and `bscore` the values were computed from.
+    mscore_seen: [[Score; 5]; 5],
+    bscore_seen: [Score; 5],
+    diff: [[Score; 5]; 5],
     /// Positions `0..filled` hold values; `symbols[a]` is the symbol
     /// position `a` was filled from.
     filled: usize,
     symbols: Vec<Symbol>,
     stride: usize,
-    values: Vec<f32>,
+    values: Vec<Score>,
 }
 
 impl PositionEmissions {
     /// `diff[seq[a]][y]` for every filled position `a`.
     #[inline(always)]
-    fn against(&self, y: Symbol) -> &[f32] {
+    fn against(&self, y: Symbol) -> &[Score] {
         let k = y as usize;
         &self.values[k * self.stride..k * self.stride + self.filled]
     }
 
     /// `diff[x][seq[a]]` for every filled position `a`.
     #[inline(always)]
-    fn from(&self, x: Symbol) -> &[f32] {
+    fn from(&self, x: Symbol) -> &[Score] {
         let k = 5 + x as usize;
         &self.values[k * self.stride..k * self.stride + self.filled]
     }
@@ -105,24 +123,16 @@ impl PositionEmissions {
         seq: &[Symbol],
         upto: usize,
         back: usize,
-        mscore: &[[f32; 5]; 5],
-        bscore: &[f32; 5],
+        mscore: &[[Score; 5]; 5],
+        bscore: &[Score; 5],
     ) {
-        // Any bit of mscore or bscore changed (branch-free: this runs for
-        // every column).
-        let mut changed = 0u32;
-        for x in 0..5 {
-            for y in 0..5 {
-                changed |= mscore[x][y].to_bits() ^ self.mscore_bits[x][y];
-            }
-            changed |= bscore[x].to_bits() ^ self.bscore_bits[x];
-        }
-        if changed != 0 || self.values.is_empty() {
-            self.mscore_bits = mscore.map(|row| row.map(f32::to_bits));
-            self.bscore_bits = bscore.map(f32::to_bits);
+        // mscore or bscore changed (this runs for every column)
+        if *mscore != self.mscore_seen || *bscore != self.bscore_seen || self.values.is_empty() {
+            self.mscore_seen = *mscore;
+            self.bscore_seen = *bscore;
             self.filled = 0;
             // diff[x][y] = mscore[x][y] - bscore[y]: the emission score of
-            // symbol y against x, the same float as the general path.
+            // symbol y against x, as the general path computes it.
             for x in 0..5 {
                 for y in 0..5 {
                     self.diff[x][y] = mscore[x][y] - bscore[y];
@@ -131,7 +141,7 @@ impl PositionEmissions {
         }
         if seq.len() > self.stride {
             self.stride = seq.len();
-            self.values = vec![0.0; 10 * self.stride];
+            self.values = vec![0; 10 * self.stride];
             self.symbols = vec![0; self.stride];
             self.filled = 0;
         }
@@ -172,9 +182,9 @@ impl PositionEmissions {
 /// The current column (written) and the previous column (read) of the
 /// matrix, every row, plus the background and match rows of every column.
 struct ColumnSplit<'a> {
-    p: &'a [f32],
-    c: &'a mut [f32],
-    history: &'a [f32],
+    p: &'a [Score],
+    c: &'a mut [Score],
+    history: &'a [Score],
     desc: &'a [Cell],
     history_stride: usize,
     cur: usize,
@@ -184,8 +194,8 @@ struct ColumnSplit<'a> {
 impl<'a> ColumnSplit<'a> {
     /// `full` is `UMatrix::full_columns`; the previous column is `cur - 1`.
     fn new(
-        full: &'a mut [f32],
-        history: &'a [f32],
+        full: &'a mut [Score],
+        history: &'a [Score],
         desc: &'a [Cell],
         cur: usize,
         history_stride: usize,
@@ -200,8 +210,8 @@ impl<'a> ColumnSplit<'a> {
     /// C++ `UMatrix::PreviousScore`, reading the current column live.
     /// `row` is the background row or a match row.
     #[inline(always)]
-    fn previous_score(&self, row: i32, d: i32) -> f32 {
-        let mut s = NEG_INF_F32;
+    fn previous_score(&self, row: i32, d: i32) -> Score {
+        let mut s = NEG_INF;
         if (d as i64 as u64) < self.length as u64 {
             let col = self.cur - d as usize;
             let row = row as usize;
@@ -244,16 +254,16 @@ pub const POSITION_EMISSION_ARRAYS: u64 = 10;
 /// strictly greater. The first loop tests whether any exit is above `best`,
 /// and only then does the second loop run, so the result is the same. The
 /// test compares each exit with `best` and does not take the block's
-/// maximum: `f32::max` has to allow for NaN, and with it the compiler did
+/// maximum: `Score::max` has to allow for NaN, and with it the compiler did
 /// not compare the block as one vector, which made the kernel measurably
 /// slower.
 #[inline(always)]
-fn take_exits(exit: &[f32], best: &mut f32, best_from: &mut i32, first_row: usize) {
-    let mut any = false;
-    for &e in exit {
-        any |= e > *best;
+fn take_exits(exit: &[Score], best: &mut Score, best_from: &mut i32, first_row: usize) {
+    let mut m = exit[0];
+    for &e in &exit[1..] {
+        m = m.max(e);
     }
-    if any {
+    if m > *best {
         for (l, &e) in exit.iter().enumerate() {
             if e > *best {
                 *best = e;
@@ -272,17 +282,17 @@ fn take_exits(exit: &[f32], best: &mut f32, best_from: &mut i32, first_row: usiz
 /// running maximum instead.
 #[derive(Clone, Copy)]
 struct ColumnPtrs {
-    full: *mut f32,
+    full: *mut Score,
     cpc: usize,
-    history: *mut f32,
+    history: *mut Score,
     stride: usize,
     tb: *mut i32,
     tbr: usize,
     match_rows: *const usize,
     max_period: usize,
-    best: *mut f32,
+    best: *mut Score,
     best_from: *mut i32,
-    es: *mut f32,
+    es: *mut Score,
 }
 
 // Only used to build disjoint slices (see above).
@@ -292,21 +302,21 @@ unsafe impl Sync for ColumnPtrs {}
 /// The constants of the steady kernels.
 #[derive(Clone, Copy)]
 struct KernelParams {
-    t_bg_bg: f32,
-    t_ma_bg: f32,
-    t_bg_ma: f32,
-    t_ma_ma: f32,
-    t_in_ma: f32,
-    t_de_ma: f32,
-    period_decay: f32,
-    period_decay_offset: f32,
+    t_bg_bg: Score,
+    t_ma_bg: Score,
+    t_bg_ma: Score,
+    t_ma_ma: Score,
+    t_in_ma: Score,
+    t_de_ma: Score,
+    decay_score: Score,
+    decay_offset_score: Score,
     immediate: bool,
     max_ins: usize,
     max_del: usize,
     blocked: bool,
     /// diff[x][y] = mscore[x][y] - bscore[y]: the emission score of symbol
     /// y against x, the same float as the general path computes.
-    diff: [[f32; 5]; 5],
+    diff: [[Score; 5]; 5],
 }
 
 /// The slices of orders `o_from..=o_to` of column `cur`.
@@ -315,21 +325,21 @@ struct OrderSlices<'a> {
     /// First row of the range: rows `r0..` of the current and the previous
     /// column are `c[0..]` and `p[0..]`.
     r0: usize,
-    c: &'a mut [f32],
-    p: &'a [f32],
+    c: &'a mut [Score],
+    p: &'a [Score],
     /// The previous column's background row (with immediate transitions;
     /// 0 otherwise).
-    p0: f32,
+    p0: Score,
     /// History rows `o_from..=o_to` (order `o` of column `col` at
     /// `(o - o_from) * stride + col`).
-    h: &'a mut [f32],
+    h: &'a mut [Score],
     /// The background row's history, up to the last column the range reads.
-    bg_row: &'a [f32],
+    bg_row: &'a [Score],
     /// Traceback entries `o_from..=o_to` of column `cur`.
     ct: &'a mut [i32],
-    best: &'a mut [f32],
+    best: &'a mut [Score],
     best_from: &'a mut [i32],
-    es: &'a mut [f32],
+    es: &'a mut [Score],
     match_rows: &'a [usize],
 }
 
@@ -355,7 +365,7 @@ impl ColumnPtrs {
             // Only read when used: without immediate transitions a block may
             // run ahead of the column whose background row another thread
             // is writing.
-            p0: if immediate { *self.full.add(prev_slot) } else { 0.0 },
+            p0: if immediate { *self.full.add(prev_slot) } else { 0 },
             h: std::slice::from_raw_parts_mut(self.history.add(o_from * self.stride), n * self.stride),
             bg_row: if o_to >= 2 { std::slice::from_raw_parts(self.history, cur + 2 - lo2) } else { &[] },
             ct: std::slice::from_raw_parts_mut(self.tb.add(cur * self.tbr + o_from), n),
@@ -385,7 +395,7 @@ unsafe fn steady_orders(
     cur: usize,
     o_from: usize,
     o_to: usize,
-    bg: &mut f32,
+    bg: &mut Score,
     bg_from: &mut i32,
 ) {
     if o_from > o_to {
@@ -411,30 +421,25 @@ fn steady_orders_fused(
     i: usize,
     cur: usize,
     o_to: usize,
-    bg: &mut f32,
+    bg: &mut Score,
     bg_from: &mut i32,
 ) {
     let stride = s.h.len() / (o_to + 1 - s.o_from);
     let o_from = s.o_from;
     let diff = &kp.diff;
     let s_i = seq[i] as usize;
-    let emit = |q: usize| -> f32 { diff[seq[i - q] as usize][s_i] };
-    // previous_emission_score(i, q, d): symbol i - d against i - d - q.
-    let emit_back = |q: usize, d: usize| -> f32 {
-        let at = i - d;
-        diff[seq[at - q] as usize][seq[at] as usize]
-    };
+    let emit = |q: usize| -> Score { diff[seq[i - q] as usize][s_i] };
 
     let mut r = s.match_rows[o_from];
     for o in o_from..=o_to {
-        let order = o as f32;
+        let order = o as Score;
         let lr = r - s.r0;
         let ho = (o - o_from) * stride;
 
         // The match row: first its exit to the background row.
         let mut score = s.p[lr] + kp.t_ma_bg;
-        score += order * kp.period_decay;
-        score += kp.period_decay_offset;
+        score += times(kp.decay_score, o as i64);
+        score += kp.decay_offset_score;
         if score > *bg {
             *bg = score;
             *bg_from = r as i32;
@@ -459,49 +464,62 @@ fn steady_orders_fused(
         let n_ins = kp.max_ins.min(o - 1);
         let n_del = kp.max_del.min(o - 1);
 
+        // The order's rows, its history row and the emission tables it
+        // reads, as slices and arrays of their own: fewer values live across
+        // the loops (the scores share the general registers with the
+        // indexes), and fewer bounds checks. The scores are exact integers,
+        // so sums taken in another order are the same.
+        let rows = lr..lr + 1 + n_ins + n_del;
+        let p_o = &s.p[rows.clone()];
+        let c_o = &mut s.c[rows];
+        let h_o = &s.h[ho..ho + stride];
+        // emit(q) = col_i[seq[i - q]]; against the symbols o and 2o back,
+        // col_o[x] = diff[x][seq[i - o]], row_o[y] = diff[seq[i - o]][y],
+        // row_2o[y] = diff[seq[i - 2o]][y]
+        let col = |y: usize| -> [Score; 5] { std::array::from_fn(|x| diff[x][y]) };
+        let col_i = col(s_i);
+        let col_o = col(seq[i - o] as usize);
+        let at = |q: usize| seq[q] as usize;
+
         // This order's match score o and o + 1 columns back. Insertion k
         // reads it o + k and o + k + 1 columns back, so each iteration loads
         // one new value and reuses the previous one.
-        let parent_o = s.h[ho + cur - o];
-        let parent_o1 = s.h[ho + cur - o - 1];
+        let parent_o = h_o[cur - o];
+        let parent_o1 = h_o[cur - o - 1];
         let mut nearer = parent_o1;
+        let exit_in = kp.t_in_ma + es;
         for k in 1..=n_ins {
-            let row = lr + k;
             let per = o + k;
-            let pr = s.p[row];
-            let exit = pr + kp.t_in_ma + es;
+            let pr = p_o[k];
+            let exit = pr + exit_in;
             if exit > best {
                 best = exit;
                 best_from = (r + k) as i32;
             }
-            let further = s.h[ho + cur - (per + 1)];
-            let mut v = pr;
-            v -= further;
-            v += nearer;
-            v -= emit_back(per, o);
-            v += emit(per);
-            s.c[row] = v;
+            let further = h_o[cur - (per + 1)];
+            // emit_back(per, o) and emit(per)
+            c_o[k] = pr - further + nearer - col_o[at(i - o - per)] + col_i[at(i - per)];
             nearer = further;
         }
 
-        for k in 1..=n_del {
-            let row = lr + n_ins + k;
-            let del_order = o - k;
-            let e_order = 2 * o - k;
-            let pr = s.p[row];
-            let exit = pr + kp.t_de_ma + es;
-            if exit > best {
-                best = exit;
-                best_from = (r + n_ins + k) as i32;
+        if n_del > 0 {
+            let row_o = diff[seq[i - o] as usize];
+            let row_2o = diff[seq[i - 2 * o] as usize];
+            let exit_de = kp.t_de_ma + es;
+            let anchor = parent_o - parent_o1;
+            for k in 1..=n_del {
+                let pr = p_o[n_ins + k];
+                let exit = pr + exit_de;
+                if exit > best {
+                    best = exit;
+                    best_from = (r + n_ins + k) as i32;
+                }
+                // emit_back(o - k, o), emit_back(o - k, k),
+                // emit_back(2o - k, k) and emit(2o - k)
+                let back = at(i - 2 * o + k);
+                let sk = at(i - k);
+                c_o[n_ins + k] = pr + anchor - col_o[back] + row_o[sk] - row_2o[sk] + col_i[back];
             }
-            let mut v = pr;
-            v -= parent_o1;
-            v += parent_o;
-            v -= emit_back(del_order, o);
-            v += emit_back(del_order, k);
-            v -= emit_back(e_order, k);
-            v += emit(e_order);
-            s.c[row] = v;
         }
 
         s.c[lr] = best;
@@ -527,7 +545,7 @@ fn steady_orders_blocked(
     i: usize,
     cur: usize,
     o_to: usize,
-    bg: &mut f32,
+    bg: &mut Score,
     bg_from: &mut i32,
 ) {
     debug_assert!(pe.filled > i);
@@ -545,10 +563,10 @@ fn steady_orders_blocked(
     for o in o_from..=o_to {
         let r = s.match_rows[o];
         let lr = r - s.r0;
-        let order = o as f32;
+        let order = o as Score;
         let mut score = s.p[lr] + kp.t_ma_bg;
-        score += order * kp.period_decay;
-        score += kp.period_decay_offset;
+        score += times(kp.decay_score, o as i64);
+        score += kp.decay_offset_score;
         if score > *bg {
             *bg = score;
             *bg_from = r as i32;
@@ -656,8 +674,8 @@ struct SteadyOrder<'a> {
     seq: &'a [Symbol],
     i: usize,
     cur: usize,
-    t_in_ma: f32,
-    t_de_ma: f32,
+    t_in_ma: Score,
+    t_de_ma: Score,
     pe: &'a PositionEmissions,
 }
 
@@ -676,18 +694,20 @@ impl SteadyOrder<'_> {
     #[allow(clippy::too_many_arguments)]
     fn fill(
         &self,
-        c: &mut [f32],
-        p: &[f32],
-        h_o: &[f32],
+        c: &mut [Score],
+        p: &[Score],
+        h_o: &[Score],
         o: usize,
         r: usize,
         n_ins: usize,
         n_del: usize,
-        es: f32,
-        best_in: f32,
+        es: Score,
+        best_in: Score,
         best_from_in: i32,
-    ) -> (f32, i32) {
+    ) -> (Score, i32) {
         let SteadyOrder { seq, i, cur, t_in_ma, t_de_ma, pe } = *self;
+        // (exact integers: the same sums as pr + t + es)
+        let (exit_in, exit_de) = (t_in_ma + es, t_de_ma + es);
         let against = |y: Symbol| pe.against(y);
         let from = |x: Symbol| pe.from(x);
         let emit_i = against(seq[i]);
@@ -705,7 +725,7 @@ impl SteadyOrder<'_> {
 
         // Fewer cells than a block are filled one at a time straight from the
         // arrays.
-        let ins_cell = |k: usize, pr: f32| -> f32 {
+        let ins_cell = |k: usize, pr: Score| -> Score {
             let mut v = pr;
             v -= h_o[cur - o - k - 1];
             v += h_o[cur - o - k];
@@ -716,7 +736,7 @@ impl SteadyOrder<'_> {
         if n_ins < LANES {
             for k in 1..=n_ins {
                 let pr = p[k];
-                let exit = pr + t_in_ma + es;
+                let exit = pr + exit_in;
                 if exit > best {
                     best = exit;
                     best_from = (r + k) as i32;
@@ -734,7 +754,7 @@ impl SteadyOrder<'_> {
             let e_here = &emit_i[i - o - n..i - o];
             let pin = &p[1..1 + n];
             let cin = &mut c[1..1 + n];
-            let one = |pr: f32, fu: f32, ne: f32, eb: f32, eh: f32| -> f32 {
+            let one = |pr: Score, fu: Score, ne: Score, eb: Score, eh: Score| -> Score {
                 let mut v = pr;
                 v -= fu;
                 v += ne;
@@ -754,12 +774,12 @@ impl SteadyOrder<'_> {
                 let q = n - LANES - j;
                 let (pv, fv, nv) = (block(pin, j), block(further, q), block(nearer, q));
                 let (ebv, ehv) = (block(e_back, q), block(e_here, q));
-                let mut v = [0f32; LANES];
-                let mut exit = [0f32; LANES];
+                let mut v = [0 as Score; LANES];
+                let mut exit = [0 as Score; LANES];
                 for l in 0..LANES {
                     let x = LANES - 1 - l;
                     v[l] = one(pv[l], fv[x], nv[x], ebv[x], ehv[x]);
-                    exit[l] = pv[l] + t_in_ma + es;
+                    exit[l] = pv[l] + exit_in;
                 }
                 cin[j..j + LANES].copy_from_slice(&v);
                 take_exits(&exit, &mut best, &mut best_from, r + 1 + j);
@@ -773,7 +793,7 @@ impl SteadyOrder<'_> {
             for k in 1..=n_del {
                 let row = n_ins + k;
                 let pr = p[row];
-                let exit = pr + t_de_ma + es;
+                let exit = pr + exit_de;
                 if exit > best {
                     best = exit;
                     best_from = (r + row) as i32;
@@ -798,7 +818,7 @@ impl SteadyOrder<'_> {
             let first = n_ins + 1;
             let pdel = &p[first..first + n];
             let cdel = &mut c[first..first + n];
-            let one = |pr: f32, a: f32, b: f32, d: f32, u: f32| -> f32 {
+            let one = |pr: Score, a: Score, b: Score, d: Score, u: Score| -> Score {
                 let mut v = pr;
                 v -= parent_o1;
                 v += parent_o;
@@ -815,12 +835,12 @@ impl SteadyOrder<'_> {
                 let q = n - LANES - j;
                 let (pv, av, uv) = (block(pdel, j), block(e_at, j), block(e_up, j));
                 let (bv, dv) = (block(e_by_o, q), block(e_by_2o, q));
-                let mut v = [0f32; LANES];
-                let mut exit = [0f32; LANES];
+                let mut v = [0 as Score; LANES];
+                let mut exit = [0 as Score; LANES];
                 for l in 0..LANES {
                     let x = LANES - 1 - l;
                     v[l] = one(pv[l], av[l], bv[x], dv[x], uv[l]);
-                    exit[l] = pv[l] + t_de_ma + es;
+                    exit[l] = pv[l] + exit_de;
                 }
                 cdel[j..j + LANES].copy_from_slice(&v);
                 take_exits(&exit, &mut best, &mut best_from, r + first + j);
@@ -871,8 +891,8 @@ struct WaveBlock {
 
 struct WaveColumn {
     arrived: AtomicUsize, // blocks that have computed the column
-    // their running maxima of the exits (f32 bits)
-    bg: [AtomicU32; WAVE_MAX_BLOCKS],
+    // their running maxima of the exits
+    bg: [AtomicI32; WAVE_MAX_BLOCKS],
     bg_from: [AtomicI32; WAVE_MAX_BLOCKS],
 }
 
@@ -895,7 +915,7 @@ impl Wave {
                 .map(|_| {
                     CachePadded(WaveColumn {
                         arrived: AtomicUsize::new(0),
-                        bg: std::array::from_fn(|_| AtomicU32::new(0)),
+                        bg: std::array::from_fn(|_| AtomicI32::new(0)),
                         bg_from: std::array::from_fn(|_| AtomicI32::new(0)),
                     })
                 })
@@ -1000,7 +1020,7 @@ unsafe fn wave_work(job: &WaveJob, k: usize, _n: usize) {
                 }
             }
             let cur = job.cur0 + j;
-            let mut bg = f32::NEG_INFINITY;
+            let mut bg = NEG_INF;
             let mut bg_from = 0i32;
             if pick == 0 {
                 // the base: needs column j - 1's row, so lead is 1
@@ -1008,16 +1028,16 @@ unsafe fn wave_work(job: &WaveJob, k: usize, _n: usize) {
             }
             steady_orders(p, &job.kp, job.pe, job.seq, job.i0 + j, cur, bl.o_from, bl.o_to, &mut bg, &mut bg_from);
             let col = &w.column[j % WAVE_RING];
-            col.bg[pick].store(bg.to_bits(), Ordering::Relaxed);
+            col.bg[pick].store(bg, Ordering::Relaxed);
             col.bg_from[pick].store(bg_from, Ordering::Relaxed);
             bl.done.store(j + 1, Ordering::Release);
             if col.arrived.fetch_add(1, Ordering::AcqRel) + 1 == nb {
                 // The last block of column j: complete its row. Column
                 // j - 1's is complete (block 0 waited for it).
-                let mut best = f32::from_bits(col.bg[0].load(Ordering::Relaxed));
+                let mut best = col.bg[0].load(Ordering::Relaxed);
                 let mut from = col.bg_from[0].load(Ordering::Relaxed);
                 for b in 1..nb {
-                    let v = f32::from_bits(col.bg[b].load(Ordering::Relaxed));
+                    let v = col.bg[b].load(Ordering::Relaxed);
                     if v > best {
                         best = v;
                         from = col.bg_from[b].load(Ordering::Relaxed);
@@ -1039,7 +1059,7 @@ unsafe fn wave_work(job: &WaveJob, k: usize, _n: usize) {
 /// A pointer to the rows of one column, written by several threads at
 /// disjoint rows.
 #[derive(Clone, Copy)]
-struct CellPtr(*mut f32);
+struct CellPtr(*mut Score);
 unsafe impl Send for CellPtr {}
 unsafe impl Sync for CellPtr {}
 
@@ -1047,14 +1067,14 @@ unsafe impl Sync for CellPtr {}
 struct AnchorJob<'a> {
     desc: &'a [Cell],
     match_rows: &'a [usize],
-    history: &'a [f32],
+    history: &'a [Score],
     stride: usize,
     cpc: usize,
     col: usize,
     seq: &'a [Symbol],
-    mscore: &'a [[f32; 5]; 5],
-    bscore: &'a [f32; 5],
-    tscore: &'a [[f32; 4]; 4],
+    mscore: &'a [[Score; 5]; 5],
+    bscore: &'a [Score; 5],
+    tscore: &'a [[Score; 4]; 4],
     /// The rows of column `col`.
     f: CellPtr,
 }
@@ -1101,30 +1121,27 @@ impl AnchorJob<'_> {
 /// update it from the column before instead.
 fn first_insertion_score(
     seq: &[Symbol],
-    mscore: &[[f32; 5]; 5],
-    bscore: &[f32; 5],
-    tscore: &[[f32; 4]; 4],
+    mscore: &[[Score; 5]; 5],
+    bscore: &[Score; 5],
+    tscore: &[[Score; 4]; 4],
     nuc_index: i32,
-    parent_score: f32,
+    parent_score: Score,
     d: &Cell,
-) -> f32 {
+) -> Score {
     let (ma, ins) = (CT_MATCH as usize, CT_INSERTION as usize);
     let order = d.order;
     let periodicity = order + d.indel_number;
     // The emission score of the inserted bases is 0 (= bscore - bscore).
-    // float += 0.0 (double)
-    let mut score = (parent_score as f64 + 0.0) as f32;
+    let mut score = parent_score;
     score += tscore[ma][ins];
-    // The extensions of an insertion of more than one base. Skipped for one
-    // base: t * 0 is NaN when t = -inf (--ii 0), which would rule out
-    // single-base insertions too.
+    // The extensions of an insertion of more than one base
     if d.indel_number > 1 {
-        score += tscore[ins][ins] * (d.indel_number - 1) as f32;
+        score += times(tscore[ins][ins], (d.indel_number - 1) as i64);
     }
     // The bases after an indel are matches, so they pay the match to match
     // transition (a cheaper one lets a path at period P - 1 with an
     // insertion in every copy outscore the true period P of a long unit).
-    score = (score as f64 + tscore[ma][ma] as f64 * (order as f32) as f64) as f32;
+    score += times(tscore[ma][ma], order as i64);
     // Emission scores of the J states
     for j in 0..order {
         score += emission_score(seq, mscore, bscore, nuc_index - j, periodicity);
@@ -1136,13 +1153,13 @@ fn first_insertion_score(
 /// `order` columns back).
 fn first_deletion_score(
     seq: &[Symbol],
-    mscore: &[[f32; 5]; 5],
-    bscore: &[f32; 5],
-    tscore: &[[f32; 4]; 4],
+    mscore: &[[Score; 5]; 5],
+    bscore: &[Score; 5],
+    tscore: &[[Score; 4]; 4],
     nuc_index: i32,
-    parent_score: f32,
+    parent_score: Score,
     d: &Cell,
-) -> f32 {
+) -> Score {
     let (ma, del) = (CT_MATCH as usize, CT_DELETION as usize);
     let order = d.order;
     let indel_num = d.indel_number;
@@ -1150,12 +1167,12 @@ fn first_deletion_score(
     let e_order = 2 * order - indel_num;
     let mut score = parent_score;
     score += tscore[ma][del];
-    // As for insertions (--dd 0)
+    // The extensions of a deletion of more than one base
     if indel_num > 1 {
-        score += tscore[del][del] * (indel_num - 1) as f32;
+        score += times(tscore[del][del], (indel_num - 1) as i64);
     }
     // As for insertions
-    score = (score as f64 + tscore[ma][ma] as f64 * (order as f32) as f64) as f32;
+    score += times(tscore[ma][ma], order as i64);
     // Deletion state emission scores
     for j in 0..(order - indel_num) {
         score += emission_score(seq, mscore, bscore, nuc_index - order + 1 + j, del_order);
@@ -1177,6 +1194,11 @@ pub const WAVE_MIN_COLUMNS: usize = 64;
 /// The repeat model (C++ `UModel`). Owns its matrix.
 pub struct UModel {
     pub matrix: UMatrix,
+    /// The model's size, as its matrix has it: orders with the background
+    /// (`-p + 1`), and indel cells per order at most.
+    pub periods: u64,
+    pub insertions: u64,
+    pub deletions: u64,
 
     // (tp = transition probabilities)
     pub tp_zero_to_match: f32,
@@ -1202,12 +1224,17 @@ pub struct UModel {
 
     pub windowed_weight: f32,
 
-    pub logmp: [[f32; 5]; 5],
-    pub lbp: [[f32; 5]; 5],
-    pub mscore: [[f32; 5]; 5],
-    pub bscore: [f32; 5],
+    /// The scores, in units of 1 / `SCORE_SCALE` bits (see
+    /// [`Score`]), set by [`calculate_scores`](Self::calculate_scores) from
+    /// the probabilities above.
+    pub mscore: [[Score; 5]; 5],
+    pub bscore: [Score; 5],
     /// `tscore[from][to]`, indexed by `CT_*`.
-    pub tscore: [[f32; 4]; 4],
+    pub tscore: [[Score; 4]; 4],
+    /// `period_decay`, per order
+    pub decay_score: Score,
+    /// `period_decay_offset`
+    pub decay_offset_score: Score,
 
     pub immediate_transition_to_repeat: bool,
     pub adjust_match_mismatch_matrix: bool,
@@ -1221,9 +1248,9 @@ pub struct UModel {
     /// Emissions by position for the steady-state column.
     position_emissions: PositionEmissions,
     /// Per-order scratch for the steady-state column.
-    order_best: Vec<f32>,
+    order_best: Vec<Score>,
     order_best_from: Vec<i32>,
-    order_es: Vec<f32>,
+    order_es: Vec<Score>,
 
     /// Threads that help compute the steady columns (see [`ColumnTeam`]);
     /// the result is the same with any number of them.
@@ -1245,15 +1272,39 @@ impl std::fmt::Debug for UModel {
 impl UModel {
     /// C++ `UModel(maxPeriod, maxInsertions, maxDeletions, matrixLength)`.
     /// Builds the matrix and calls [`calculate_scores`](Self::calculate_scores)
-    /// with the default parameters.
+    /// with the default parameters. Panics if the matrix's memory cannot be
+    /// had (see [`try_new`](Self::try_new)).
     pub fn new(
         max_period: i32,
         max_insertions: i32,
         max_deletions: i32,
         matrix_length: i32,
     ) -> Self {
+        Self::try_new(max_period, max_insertions, max_deletions, matrix_length).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// As [`new`](Self::new); an error if the matrix's memory cannot be had.
+    pub fn try_new(
+        max_period: i32,
+        max_insertions: i32,
+        max_deletions: i32,
+        matrix_length: i32,
+    ) -> Result<Self, UltraError> {
+        let mut m = Self::scores_only(max_period, max_insertions, max_deletions);
+        m.matrix = UMatrix::try_new(max_period, max_insertions, max_deletions, matrix_length)?;
+        Ok(m)
+    }
+
+    /// The scores only ([`calculate_scores`](Self::calculate_scores),
+    /// [`max_exact_columns`](Self::max_exact_columns)), with an empty matrix
+    /// (C++ `UModel(maxPeriod, maxInsertions, maxDeletions)`).
+    pub fn scores_only(max_period: i32, max_insertions: i32, max_deletions: i32) -> Self {
         let mut m = UModel {
-            matrix: UMatrix::new(max_period, max_insertions, max_deletions, matrix_length),
+            matrix: UMatrix::empty(),
+            // As UMatrix counts them
+            periods: max_period as i64 as u64,
+            insertions: max_insertions.max(0) as u64,
+            deletions: max_deletions.max(0) as u64,
             tp_zero_to_match: 0.01,
             tp_match_to_zero: 0.02,
             tp_match_to_insertion: 0.07,
@@ -1274,11 +1325,11 @@ impl UModel {
             windowed_weight: 0.75,
             // Uninitialised in C++ until CalculateScores, which the
             // constructor calls.
-            logmp: [[0.0; 5]; 5],
-            lbp: [[0.0; 5]; 5],
-            mscore: [[0.0; 5]; 5],
-            bscore: [0.0; 5],
-            tscore: [[0.0; 4]; 4],
+            mscore: [[0; 5]; 5],
+            bscore: [0; 5],
+            tscore: [[0; 4]; 4],
+            decay_score: 0,
+            decay_offset_score: 0,
             immediate_transition_to_repeat: false,
             adjust_match_mismatch_matrix: true,
             fast_columns: true,
@@ -1320,58 +1371,70 @@ impl UModel {
         self.background_probabilties[N_G as usize] = g;
     }
 
-    /// Derives `tscore`, `logmp`, `mscore`, `lbp`, `bscore`,
-    /// `period_decay_offset` and the log `period_decay`. Must be called before
-    /// general use.
+    /// Derives `tscore`, `mscore`, `bscore`, `decay_score`,
+    /// `decay_offset_score`, `period_decay_offset` and the log
+    /// `period_decay`. Must be called before general use.
     pub fn calculate_scores(&mut self) {
         let bg = CT_BACKGROUND as usize;
         let ma = CT_MATCH as usize;
         let ins = CT_INSERTION as usize;
         let del = CT_DELETION as usize;
+        // In double, then rounded to score units: the scores are exact from
+        // here on (see Score).
+        let mut t = [[0.0f64; 4]; 4];
 
-        self.tscore[bg][bg] = log2d(1.0 - self.tp_zero_to_match as f64) as f32;
+        t[bg][bg] = log2d(1.0 - self.tp_zero_to_match as f64);
 
-        // float sum += pow(float, int): pow is evaluated in double.
-        let mut sum: f32 = 0.0;
-        let mut i: i32 = 0;
-        while (i as i64 as u64) < self.matrix.max_period as u64 {
-            sum = (sum as f64 + (self.period_decay as f64).powf(i as f64)) as f32;
-            i += 1;
+        let mut sum = 0.0f64;
+        for i in 0..self.periods {
+            sum += (self.period_decay as f64).powf(i as f64);
         }
 
-        sum = (1.0f64 / sum as f64) as f32;
-        self.period_decay_offset = log2d(sum as f64) as f32;
+        sum = 1.0 / sum;
+        self.period_decay_offset = log2d(sum) as f32;
+        self.decay_offset_score = quantise(log2d(sum));
+        self.decay_score = quantise(log2d(self.period_decay as f64));
         self.period_decay = log2d(self.period_decay as f64) as f32;
 
         if self.adjust_for_maximum_period {
-            self.tscore[bg][ma] =
-                log2d((self.tp_zero_to_match / self.matrix.max_period as u64 as f32) as f64) as f32;
+            t[bg][ma] = log2d(self.tp_zero_to_match as f64 / self.periods as f64);
         } else {
-            self.tscore[bg][ma] = log2d(self.tp_zero_to_match as f64) as f32;
+            t[bg][ma] = log2d(self.tp_zero_to_match as f64);
         }
 
-        self.tscore[bg][ins] = NEG_INF_F32;
-        self.tscore[bg][del] = NEG_INF_F32;
+        t[ma][bg] = log2d(self.tp_match_to_zero as f64);
 
-        self.tscore[ma][bg] = log2d(self.tp_match_to_zero as f64) as f32;
+        t[ma][ma] = log2d(
+            1.0 - (self.tp_match_to_zero as f64
+                + self.tp_match_to_insertion as f64
+                + self.tp_match_to_deletion as f64),
+        );
+        t[ma][ins] = log2d(self.tp_match_to_insertion as f64);
+        t[ma][del] = log2d(self.tp_match_to_deletion as f64);
 
-        // The sum is in float, the subtraction from 1.0 in double.
-        self.tscore[ma][ma] = log2d(
-            1.0 - (self.tp_match_to_zero + self.tp_match_to_insertion + self.tp_match_to_deletion)
-                as f64,
-        ) as f32;
-        self.tscore[ma][ins] = log2d(self.tp_match_to_insertion as f64) as f32;
-        self.tscore[ma][del] = log2d(self.tp_match_to_deletion as f64) as f32;
+        t[ins][ma] = 0.0;
+        t[ins][ins] = log2d(self.tp_consecutive_insertion as f64);
 
-        self.tscore[ins][bg] = NEG_INF_F32;
-        self.tscore[ins][ma] = 0.0;
-        self.tscore[ins][ins] = log2d(self.tp_consecutive_insertion as f64) as f32;
-        self.tscore[ins][del] = NEG_INF_F32;
+        t[del][ma] = 0.0;
+        t[del][del] = log2d(self.tp_consecutive_deletion as f64);
 
-        self.tscore[del][bg] = NEG_INF_F32;
-        self.tscore[del][ma] = 0.0;
-        self.tscore[del][ins] = NEG_INF_F32;
-        self.tscore[del][del] = log2d(self.tp_consecutive_deletion as f64) as f32;
+        // Transitions the model does not have stay NEG_INF.
+        self.tscore = [[NEG_INF; 4]; 4];
+        let defined = [
+            (bg, bg),
+            (bg, ma),
+            (ma, bg),
+            (ma, ma),
+            (ma, ins),
+            (ma, del),
+            (ins, ma),
+            (ins, ins),
+            (del, ma),
+            (del, del),
+        ];
+        for (a, b) in defined {
+            self.tscore[a][b] = quantise(t[a][b]);
+        }
 
         for i in 1..5 {
             self.match_probabilities[0][i] = self.background_probabilties[i];
@@ -1379,16 +1442,81 @@ impl UModel {
 
         for i in 0..5 {
             for j in 0..5 {
-                self.logmp[i][j] = log2d(self.match_probabilities[i][j] as f64) as f32;
-                self.mscore[i][j] = self.logmp[i][j];
-                // Product in float, log in double.
-                self.lbp[i][j] = log2d(
-                    (self.background_probabilties[i] * self.background_probabilties[j]) as f64,
-                ) as f32;
+                self.mscore[i][j] = quantise(log2d(self.match_probabilities[i][j] as f64));
             }
-
-            self.bscore[i] = log2d(self.background_probabilties[i] as f64) as f32;
+            self.bscore[i] = quantise(log2d(self.background_probabilties[i] as f64));
         }
+    }
+
+    /// The most columns a matrix of this model can have with every score it
+    /// holds in range (see [`MAX_SCORE_ABOVE`]).
+    ///
+    /// The matrix's scores are relative to its first column's background
+    /// score (`SequenceStream::shift`), so they lie within what paths over
+    /// its columns (and the look-backs before them) can gain or lose. A
+    /// column's best score rises by at most the largest emission per column
+    /// (transitions only lower it), and falls by at most the background's
+    /// own transition, which is always open. Every cell of a column is above
+    /// the background row by at most a match's exit cost (its transition,
+    /// the period decay) and an emission, and below the best by at most its
+    /// transitions (up to the K extensions of an indel and P matches after
+    /// it), period decay and windows of up to 2P emissions, counted twice for
+    /// an indel cell's parent match cell.
+    pub fn max_exact_columns(&self) -> u64 {
+        let p = self.periods as f64;
+        let (mut min_diff, mut max_diff, mut min_t) = (0i64, 0i64, 0i64);
+        for a in 0..5 {
+            for b in 0..5 {
+                let d = self.mscore[a][b] as i64 - self.bscore[b] as i64;
+                min_diff = min_diff.min(d);
+                max_diff = max_diff.max(d);
+            }
+        }
+        for a in 0..4 {
+            for b in 0..4 {
+                if self.tscore[a][b] != NEG_INF {
+                    min_t = min_t.min(self.tscore[a][b] as i64);
+                }
+            }
+        }
+        let k = self.insertions.max(self.deletions) as f64;
+        let decay = (self.decay_score as i64).abs() as f64 * p + (self.decay_offset_score as i64).abs() as f64;
+        // Per column (rise, fall) and independent of the columns
+        // (above_fixed, below_fixed)
+        let rise = max_diff as f64;
+        let fall = -(self.tscore[CT_BACKGROUND as usize][CT_BACKGROUND as usize] as i64) as f64;
+        let above_fixed = (-min_t) as f64 + decay + (-min_diff) as f64;
+        let below_fixed = 2.0 * ((-min_t) as f64 * (k + p + 4.0) + decay + (max_diff - min_diff) as f64 * 2.0 * p);
+        let mut most = 1e18f64;
+        if rise > 0.0 {
+            most = most.min((MAX_SCORE_ABOVE - above_fixed) / rise);
+        } else if above_fixed > MAX_SCORE_ABOVE {
+            most = 0.0;
+        }
+        if fall > 0.0 {
+            most = most.min((MAX_SCORE_BELOW - below_fixed) / fall);
+        } else if below_fixed > MAX_SCORE_BELOW {
+            most = 0.0;
+        }
+        most -= 3.0 * p; // the look-backs before the first column
+        if most > 0.0 {
+            most as u64
+        } else {
+            0
+        }
+    }
+
+    /// An error if `matrix_length` is more than
+    /// [`max_exact_columns`](Self::max_exact_columns)
+    /// (`Settings::assign_settings` checks the buffer before this).
+    pub fn check_score_range(&self, matrix_length: u64) -> Result<(), UltraError> {
+        let most = self.max_exact_columns();
+        if matrix_length > most {
+            return Err(UltraError::new(format!(
+                "Error: a matrix of {matrix_length} columns is more than these settings allow ({most}; see --matrix_buffer)"
+            )));
+        }
+        Ok(())
     }
 
     /// `mscore[seq[p - order]][seq[p]] - bscore[seq[p]]` with `p = index - d`.
@@ -1400,21 +1528,21 @@ impl UModel {
         index: i32,
         order: i32,
         d: i32,
-    ) -> f32 {
+    ) -> Score {
         previous_emission_score(&seq.seq, &self.mscore, &self.bscore, index, order, d)
     }
 
     /// `mscore[seq[index - order]][seq[index]] - bscore[seq[index]]`.
     #[inline]
-    pub fn emission_score(&self, seq: &SequenceWindow, index: i32, order: i32) -> f32 {
+    pub fn emission_score(&self, seq: &SequenceWindow, index: i32, order: i32) -> Score {
         emission_score(&seq.seq, &self.mscore, &self.bscore, index, order)
     }
 
     /// Transition cost, in bits, of each of the `order` bases that follow an
     /// indel. Each is a match, so it pays the match-to-match transition as a
     /// base in a match state does.
-    fn indel_window_cost(&self) -> f64 {
-        self.tscore[CT_MATCH as usize][CT_MATCH as usize] as f64
+    fn indel_window_cost(&self) -> Score {
+        self.tscore[CT_MATCH as usize][CT_MATCH as usize]
     }
 
     /// Fills the current column for symbol `nuc_index` of `sequence` from
@@ -1468,8 +1596,8 @@ impl UModel {
         let mscore = &self.mscore;
         let bscore = &self.bscore;
         let tscore = &self.tscore;
-        let period_decay = self.period_decay;
-        let period_decay_offset = self.period_decay_offset;
+        let decay_score = self.decay_score;
+        let decay_offset_score = self.decay_offset_score;
         let immediate = self.immediate_transition_to_repeat;
 
         let bg = CT_BACKGROUND as usize;
@@ -1489,7 +1617,7 @@ impl UModel {
         debug_assert_eq!(prev + 1, cur);
         let stride = m.length + 1;
         let cols = ColumnSplit::new(&mut m.full_columns, &m.history, desc, cur, stride, m.length);
-        let p: &[f32] = cols.p;
+        let p: &[Score] = cols.p;
 
         for (row, &d) in desc.iter().enumerate().skip(start_row) {
             match d.cell_type {
@@ -1502,8 +1630,8 @@ impl UModel {
                     let parent_index = d.parent_index as usize;
                     let order = d.order;
                     let mut score = p[row] + tscore[ma][bg];
-                    score += order as f32 * period_decay;
-                    score += period_decay_offset;
+                    score += times(decay_score, order as i64);
+                    score += decay_offset_score;
 
                     if score > cols.c[parent_index] {
                         cols.c[parent_index] = score;
@@ -1511,19 +1639,19 @@ impl UModel {
                     }
 
                     if matind < order {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                         ct[order as usize] = 0;
                         continue;
                     }
 
-                    let mut zscore: f32;
+                    let mut zscore: Score;
                     if immediate {
                         // p[0] is the previous column; the loop has not
                         // written it.
                         zscore = p[0];
                     } else {
                         zscore = cols.previous_score(0, order - 1);
-                        zscore += tscore[bg][bg] * order as f32;
+                        zscore += tscore[bg][bg] * order as Score;
                     }
 
                     let es = emission_score(seq, mscore, bscore, nuc_index, order);
@@ -1573,7 +1701,7 @@ impl UModel {
                         cols.c[row] =
                             first_insertion_score(seq, mscore, bscore, tscore, nuc_index, parent, &d);
                     } else {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                     }
                 }
 
@@ -1617,7 +1745,7 @@ impl UModel {
                         cols.c[row] =
                             first_deletion_score(seq, mscore, bscore, tscore, nuc_index, parent, &d);
                     } else {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                     }
                 }
 
@@ -1632,7 +1760,7 @@ impl UModel {
         let t = &self.tscore;
         let (bg, ma, ins, del) =
             (CT_BACKGROUND as usize, CT_MATCH as usize, CT_INSERTION as usize, CT_DELETION as usize);
-        let mut diff = [[0f32; 5]; 5];
+        let mut diff = [[0 as Score; 5]; 5];
         for x in 0..5 {
             for y in 0..5 {
                 diff[x][y] = self.mscore[x][y] - self.bscore[y];
@@ -1645,8 +1773,8 @@ impl UModel {
             t_ma_ma: t[ma][ma],
             t_in_ma: t[ins][ma],
             t_de_ma: t[del][ma],
-            period_decay: self.period_decay,
-            period_decay_offset: self.period_decay_offset,
+            decay_score: self.decay_score,
+            decay_offset_score: self.decay_offset_score,
             immediate: self.immediate_transition_to_repeat,
             max_ins: self.matrix.max_insertions,
             max_del: self.matrix.max_deletions,
@@ -1660,9 +1788,9 @@ impl UModel {
     fn column_ptrs(&mut self) -> ColumnPtrs {
         let n = self.matrix.max_period;
         if self.order_best.len() < n {
-            self.order_best.resize(n, 0.0);
+            self.order_best.resize(n, 0);
             self.order_best_from.resize(n, 0);
-            self.order_es.resize(n, 0.0);
+            self.order_es.resize(n, 0);
         }
         let m = &mut self.matrix;
         ColumnPtrs {
@@ -1908,8 +2036,8 @@ impl UModel {
         _can_be_repetitive: Option<&[bool]>,
     ) {
         let tscore = &self.tscore;
-        let period_decay = self.period_decay;
-        let period_decay_offset = self.period_decay_offset;
+        let decay_score = self.decay_score;
+        let decay_offset_score = self.decay_offset_score;
         let immediate = self.immediate_transition_to_repeat;
         let window_cost = self.indel_window_cost();
 
@@ -1930,7 +2058,7 @@ impl UModel {
         debug_assert_eq!(prev + 1, cur);
         let stride = m.length + 1;
         let cols = ColumnSplit::new(&mut m.full_columns, &m.history, desc, cur, stride, m.length);
-        let p: &[f32] = cols.p;
+        let p: &[Score] = cols.p;
 
         for (row, &d) in desc.iter().enumerate() {
             match d.cell_type {
@@ -1943,8 +2071,8 @@ impl UModel {
                     let parent_index = d.parent_index as usize;
                     let order = d.order;
                     let mut score = p[row] + tscore[ma][bg];
-                    score += order as f32 * period_decay;
-                    score += period_decay_offset;
+                    score += times(decay_score, order as i64);
+                    score += decay_offset_score;
 
                     if score > cols.c[parent_index] {
                         cols.c[parent_index] = score;
@@ -1952,20 +2080,20 @@ impl UModel {
                     }
 
                     if matind < order {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                         ct[order as usize] = 0;
                         continue;
                     }
 
-                    let mut zscore: f32;
+                    let mut zscore: Score;
                     if immediate {
                         zscore = p[0];
                     } else {
                         zscore = cols.previous_score(0, order - 1);
-                        zscore += tscore[bg][bg] * order as f32;
+                        zscore += tscore[bg][bg] * order as Score;
                     }
 
-                    let es: f32 = 0.0;
+                    let es: Score = 0;
 
                     score = zscore + tscore[bg][ma] + es;
 
@@ -1999,25 +2127,24 @@ impl UModel {
 
                         cols.c[row] = score;
                     } else if matind == min_index {
+                        // The match score this insertion comes from (the
+                        // emission score of the inserted bases is 0
+                        // = bscore[n] - bscore[n])
                         let mut score = cols.previous_score(parent_index, peridocity);
-                        score = (score as f64 + 0.0) as f32;
 
                         score += tscore[ma][ins];
                         // The extensions of an insertion of more than one
-                        // base. Skipped for one base: adding t * 0 changes
-                        // nothing for a finite t, and with --ii 0 (t = -inf)
-                        // it would make the score NaN, so that even
-                        // single-base insertions could never be taken.
+                        // base
                         if d.indel_number > 1 {
-                            score += tscore[ins][ins] * (d.indel_number - 1) as f32;
+                            score += times(tscore[ins][ins], (d.indel_number - 1) as i64);
                         }
                         // The `order` bases after the indel; see
                         // `indel_window_cost`.
-                        score = (score as f64 + window_cost * (order as f32) as f64) as f32;
+                        score += times(window_cost, order as i64);
 
                         cols.c[row] = score;
                     } else {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                     }
                 }
 
@@ -2043,17 +2170,17 @@ impl UModel {
                         let mut score = cols.previous_score(parent_index, order);
 
                         score += tscore[ma][del];
-                        // As for insertions (--dd 0).
+                        // The extensions of a deletion of more than one base
                         if indel_num > 1 {
-                            score += tscore[del][del] * (indel_num - 1) as f32;
+                            score += times(tscore[del][del], (indel_num - 1) as i64);
                         }
                         // The `order` bases after the indel; see
                         // `indel_window_cost`.
-                        score = (score as f64 + window_cost * (order as f32) as f64) as f32;
+                        score += times(window_cost, order as i64);
 
                         cols.c[row] = score;
                     } else {
-                        cols.c[row] = NEG_INF_F32;
+                        cols.c[row] = NEG_INF;
                     }
                 }
 
@@ -2076,14 +2203,6 @@ mod tests {
 
     const SEQ_A: &str = "ACGTTGCANNNNGCAGCAGCAGCAGCATCAGCAGCAGCGCAGCAGCAGGTTACGATATATATANATATATATCGATGCTAGTACCAGTCAGTTAGCAGTCAGTTAGCAGTCATCAGTTAGCAGGTCAGTTAGCACCGTA";
     const SEQ_B: &str = "TTAGGGTTAGGGTTAGGTTAGGGTTAGGGTTAGGGATCGNNACACACACACAC";
-
-    fn bits4(v: &[f32; 4]) -> [u32; 4] {
-        v.map(f32::to_bits)
-    }
-
-    fn bits5(v: &[f32; 5]) -> [u32; 5] {
-        v.map(f32::to_bits)
-    }
 
     fn ints(s: &str) -> Vec<i32> {
         s.split_whitespace().map(|x| x.parse().unwrap()).collect()
@@ -2130,7 +2249,7 @@ mod tests {
             let x = &m.matrix;
             let col = x.previous_column_index;
             for v in x.score_column(col) {
-                *h = fold(*h, v.to_bits() as u64);
+                *h = fold(*h, *v as u32 as u64);
             }
             for v in &x.traceback_column(col)[..x.max_period] {
                 *h = fold(*h, *v as u32 as u64);
@@ -2202,7 +2321,8 @@ mod tests {
     fn zero_extension_probabilities_allow_single_indels() {
         let s = mixed_sequence(800, 13, 21);
         let mlen = s.len() as i32 + 3;
-        // The traceback, and whether any score in any column was NaN.
+        // The traceback, and whether any score in any column was below
+        // NEG_INF (out of range).
         let run = |p: f32, fast: bool| {
             let mut m = ultra_model(14, 4, 4, mlen, false, false);
             m.tp_consecutive_insertion = p;
@@ -2219,7 +2339,7 @@ mod tests {
             for i in 0..s.len() as i32 {
                 m.calculate_current_column(&w, i, None);
                 let col = m.matrix.previous_column_index;
-                nan |= m.matrix.score_column(col).iter().any(|v| v.is_nan());
+                nan |= m.matrix.score_column(col).iter().any(|&v| v < NEG_INF);
             }
             m.calculate_current_column_without_emission(None);
             let pc = m.matrix.previous_column_index;
@@ -2229,7 +2349,7 @@ mod tests {
         };
         for fast in [false, true] {
             let (path, nan) = run(0.0, fast);
-            assert!(!nan, "NaN score, fast = {fast}");
+            assert!(!nan, "score out of range, fast = {fast}");
             assert_eq!(path, run(1e-30, fast).0);
         }
     }
@@ -2268,7 +2388,7 @@ mod tests {
                 m.calculate_current_column(w, i, None);
                 let x = &m.matrix;
                 for v in x.score_column(x.previous_column_index) {
-                    *h = fold(*h, v.to_bits() as u64);
+                    *h = fold(*h, *v as u32 as u64);
                 }
             }
         };
@@ -2286,7 +2406,7 @@ mod tests {
                 m.calculate_current_column(&w, i as i32, None);
                 let x = &m.matrix;
                 for v in x.score_column(x.previous_column_index) {
-                    h = fold(h, v.to_bits() as u64);
+                    h = fold(h, *v as u32 as u64);
                 }
             }
             // Then a second window in the same buffer.
@@ -2320,30 +2440,30 @@ mod tests {
     }
 
     /// take_exits keeps the first strictly greater exit, as one comparison
-    /// per cell does: ties keep the earlier row, and -0.0 does not beat 0.0.
+    /// per cell does: ties keep the earlier row.
     #[test]
     fn take_exits_keeps_the_first_strictly_greater() {
-        let one_at_a_time = |exits: &[f32], mut best: f32, mut from: i32| {
+        let one_at_a_time = |exits: &[Score], mut best: Score, mut from: i32| {
             for (l, &e) in exits.iter().enumerate() {
                 if e > best {
                     best = e;
                     from = 10 + l as i32;
                 }
             }
-            (best.to_bits(), from)
+            (best, from)
         };
-        let cases: [(&[f32], f32); 6] = [
-            (&[1.0, 3.0, 3.0, 2.0], 0.0),
-            (&[3.0, 1.0, 3.0, 3.0], 0.0),
-            (&[2.0, 2.0, 2.0, 2.0], 2.0),
-            (&[0.0, -0.0, 0.0, -0.0], -0.0),
-            (&[-0.0, 0.0, 1.0, 1.0], -1.0),
-            (&[5.0], 4.0),
+        let cases: [(&[Score], Score); 6] = [
+            (&[1, 3, 3, 2], 0),
+            (&[3, 1, 3, 3], 0),
+            (&[2, 2, 2, 2], 2),
+            (&[0, 0, 0, 0], 0),
+            (&[NEG_INF, 0, 1, 1], -1),
+            (&[5], 4),
         ];
         for (exits, start) in cases {
             let (mut best, mut from) = (start, -1);
             take_exits(exits, &mut best, &mut from, 10);
-            assert_eq!((best.to_bits(), from), one_at_a_time(exits, start, -1), "{exits:?} from {start}");
+            assert_eq!((best, from), one_at_a_time(exits, start, -1), "{exits:?} from {start}");
         }
     }
 
@@ -2397,66 +2517,66 @@ mod tests {
         }
     }
 
+    /// The scores of the C++ constructor's defaults: log2 of each
+    /// probability (in double from the float probabilities), rounded to
+    /// 1/1024 bit. Expected values computed from the C++ formulas.
     #[test]
     fn constructor_scores_match_cpp() {
         let m = UModel::new(11, 10, 10, 20);
+        assert_eq!((m.decay_score, m.decay_offset_score), (-156, -2845));
         assert_eq!(m.period_decay.to_bits(), 0xbe1ba6b5);
         assert_eq!(m.period_decay_offset.to_bits(), 0xc031d4b1);
-        assert_eq!(
-            bits4(&m.tscore[0]),
-            [0xbc6d8f9a, 0xc0d49a78, 0xd51184e7, 0xd51184e7]
-        );
-        assert_eq!(
-            bits4(&m.tscore[1]),
-            [0xc0b49a78, 0xbe5ed04a, 0xc075893d, 0xc08a4d3c]
-        );
-        assert_eq!(
-            bits4(&m.tscore[2]),
-            [0xd51184e7, 0x00000000, 0xc0549a78, 0xd51184e7]
-        );
-        assert_eq!(
-            bits5(&m.logmp[1]),
-            [0, 0xbf368ef4, 0xc03c60f0, 0xc03c60f0, 0xc03c60f0]
-        );
-        assert_eq!(
-            bits5(&m.lbp[2]),
-            [0xc0149a78, 0xc081e275, 0xc0949a78, 0xc081e275, 0xc0949a78]
-        );
-        assert_eq!(
-            bits5(&m.bscore),
-            [0, 0xbfde54e3, 0xc0149a78, 0xbfde54e3, 0xc0149a78]
-        );
+        assert_eq!(m.tscore[0], [-15, -6803, NEG_INF, NEG_INF]);
+        assert_eq!(m.tscore[1], [-5779, -223, -3929, -4426]);
+        assert_eq!(m.tscore[2], [NEG_INF, 0, -3402, NEG_INF]);
+        assert_eq!(m.tscore[3], [NEG_INF, 0, NEG_INF, -3402]);
+        assert_eq!(m.mscore[0], [0, -1779, -2378, -1779, -2378]);
+        assert_eq!(m.mscore[1], [0, -730, -3014, -3014, -3014]);
+        assert_eq!(m.bscore, [0, -1779, -2378, -1779, -2378]);
     }
 
     #[test]
     fn ultra_scores_match_cpp() {
         let m = ultra_model(11, 10, 10, 20, false, false);
-        assert_eq!(m.period_decay.to_bits(), 0xbe7017a6);
-        assert_eq!(m.period_decay_offset.to_bits(), 0xc01e41b1);
+        assert_eq!((m.decay_score, m.decay_offset_score), (-240, -2532));
+        assert_eq!(m.tscore[0], [-15, -6803, NEG_INF, NEG_INF]);
+        assert_eq!(m.tscore[1], [-4426, -139, -5779, -5779]);
+        assert_eq!(m.tscore[3], [NEG_INF, 0, NEG_INF, -5779]);
         assert_eq!(
-            bits4(&m.tscore[0]),
-            [0xbc6d8f9a, 0xc0d49a78, 0xd51184e7, 0xd51184e7]
-        );
-        assert_eq!(
-            bits4(&m.tscore[1]),
-            [0xc08a4d3c, 0xbe0b53b8, 0xc0b49a78, 0xc0b49a78]
-        );
-        assert_eq!(
-            bits4(&m.tscore[3]),
-            [0xd51184e7, 0x00000000, 0xd51184e7, 0xc0b49a78]
-        );
-        assert_eq!(
-            bits5(&m.match_probabilities[1]),
+            m.match_probabilities[1].map(f32::to_bits),
             [0x3f800000, 0x3f333333, 0x3dcccccd, 0x3dcccccd, 0x3dcccccd]
         );
-        assert_eq!(
-            bits5(&m.mscore[2]),
-            [0, 0xc0549a78, 0xbf03bb12, 0xc0549a78, 0xc0549a78]
-        );
-        assert_eq!(
-            bits5(&m.lbp[1]),
-            [0xc0000000, 0xc0800000, 0xc0800000, 0xc0800000, 0xc0800000]
-        );
+        assert_eq!(m.mscore[2], [0, -3402, -527, -3402, -3402]);
+        assert_eq!(m.bscore, [0, -2048, -2048, -2048, -2048]);
+    }
+
+    /// A probability of 0 scores ZERO_PROBABILITY_BITS, and the transitions
+    /// the model does not have are NEG_INF.
+    #[test]
+    fn zero_probabilities_score_minus_64_bits() {
+        let mut m = ultra_model(11, 10, 10, 20, false, false);
+        m.period_decay = 0.85;
+        m.tp_consecutive_insertion = 0.0;
+        m.set_match_probabilities(1.0);
+        m.calculate_scores();
+        assert_eq!(m.tscore[2][2], -64 * 1024);
+        assert_eq!(m.mscore[1][2], -64 * 1024);
+        assert_eq!(m.tscore[0][2], NEG_INF);
+        assert!(m.max_exact_columns() > 0);
+    }
+
+    /// The score range limits the matrix: the default model allows far more
+    /// columns than any default buffer, and the limit falls as -p grows.
+    #[test]
+    fn max_exact_columns_shrinks_with_the_period() {
+        let small = ultra_model(11, 10, 10, 20, false, false).max_exact_columns();
+        let mut big = UModel::scores_only(2001, 10, 10);
+        big.period_decay = 0.85;
+        big.calculate_scores();
+        assert!(small > 1_000_000, "{small}");
+        assert!(big.max_exact_columns() < small);
+        assert!(big.check_score_range(big.max_exact_columns()).is_ok());
+        assert!(big.check_score_range(big.max_exact_columns() + 1).is_err());
     }
 
     /// The model charges the bases after an indel as matches. On `SEQ_A`
@@ -2467,9 +2587,9 @@ mod tests {
         let mut m = ultra_model(11, 10, 10, mlen, false, false);
         let mut w = SequenceWindow::new(mlen as usize);
 
-        assert_eq!(run_window(&mut m, &mut w, SEQ_A), 0x93e4fb65ae905247);
-        assert_eq!(m.matrix.score_at(140, 0).to_bits(), 0x41b732bf);
-        assert_eq!(m.matrix.score_at(140, 7).to_bits(), 0x40c9e268);
+        assert_eq!(run_window(&mut m, &mut w, SEQ_A), 0x3865e201ae19ae8);
+        assert_eq!(m.matrix.score_at(140, 0), 23447);
+        assert_eq!(m.matrix.score_at(140, 7), 6460);
 
         // The path out of the background row of the last column
         let pc = m.matrix.previous_column_index;
@@ -2477,15 +2597,17 @@ mod tests {
         let path = &m.matrix.traceback[73..137];
         assert!(path.iter().all(|&row| row == 0), "{:?}", path);
 
-        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0x29e911bc00278209);
+        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0xbfd1182ffc2d7d88);
     }
 
+    /// Column hash of a model without indel cells, from this crate's model
+    /// (whose output matches C++ ULTRA 1.4.1's).
     #[test]
-    fn no_indel_model_matches_cpp() {
+    fn no_indel_model_columns() {
         let mlen = SEQ_A.len() as i32 + 3;
         let mut m = ultra_model(7, 0, 0, mlen, false, false);
         let mut w = SequenceWindow::new(mlen as usize);
-        assert_eq!(run_window(&mut m, &mut w, SEQ_A), 0x40b63a9eb7c6d539);
+        assert_eq!(run_window(&mut m, &mut w, SEQ_A), 0xf543665d15db80de);
     }
 
     /// Column hashes of the models with `adjust_for_maximum_period` and with
@@ -2495,10 +2617,10 @@ mod tests {
         let mlen = SEQ_B.len() as i32 + 3;
         let mut m = ultra_model(5, 2, 1, mlen, true, false);
         let mut w = SequenceWindow::new(mlen as usize);
-        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0xa5b59ec6f3742034);
+        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0xc21a65b77fa259cc);
         assert_eq!(
             run_window(&mut m, &mut w, "ACGNACGACGACG"),
-            0x48116a8c4a543ec4
+            0xc394ab0f875cb06a
         );
         // Entries past the second window are stale from the first.
         let trace = ints(
@@ -2508,7 +2630,7 @@ mod tests {
         assert_eq!(m.matrix.traceback, trace);
 
         let mut m = ultra_model(9, 3, 2, mlen, false, true);
-        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0x3a614baf77750b0);
+        assert_eq!(run_window(&mut m, &mut w, SEQ_B), 0x313d21708228c7ca);
     }
 
     /// Columns computed with a team of helpers (the wave), and the indel
@@ -2536,8 +2658,8 @@ mod tests {
                 m.reanchor_indel_cells(&w);
             }
             let x = &m.matrix;
-            let full = x.score_column(x.previous_column_index).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-            let hist = x.history.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            let full = x.score_column(x.previous_column_index).to_vec();
+            let hist = x.history.clone();
             (hist, x.traceback_matrix.clone(), full)
         };
         let alone = run(None);
@@ -2565,9 +2687,8 @@ mod tests {
     }
 
     /// The sparse walk gives the full kernel's background and match scores
-    /// up to rounding, and the same pointers but where two exits tie in
-    /// exact arithmetic (its indel cells are exact sums, the full kernel's
-    /// sliding ones, so their rounding can break a tie the other way).
+    /// and pointers exactly (with integer scores its indel cells are the
+    /// full kernel's, and the bound is exact).
     #[test]
     fn sparse_walk_follows_the_full_kernel() {
         use crate::sparse_walk::SparseWalk;
@@ -2598,24 +2719,13 @@ mod tests {
         }
         let (a, b) = (&full.matrix, &walk.matrix);
         let tbr = a.traceback_rows();
-        let (mut cells, mut other_pointer) = (0usize, 0usize);
         for col in n0 + 1..=s.len() {
             for o in 0..a.max_period {
                 let (x, y) = (a.history_at(col, o), b.history_at(col, o));
-                assert!((x - y).abs() <= 1e-3 * x.abs().max(1.0), "column {col} order {o}: {x} vs {y}");
+                assert_eq!(x, y, "column {col} order {o}");
                 let (p, q) = (a.traceback_matrix[col * tbr + o], b.traceback_matrix[col * tbr + o]);
-                cells += 1;
-                if p != q {
-                    // a tie: both indel cells of the order's match row
-                    let (dp, dq) = (a.cell_descriptions[p as usize], a.cell_descriptions[q as usize]);
-                    // (the order's own cells, or the background for a fresh
-                    // entry)
-                    let own = |r: i32, d: &Cell| r == 0 || d.order == o as i32;
-                    assert!(own(p, &dp) && own(q, &dq), "column {col} order {o}: {p} {dp:?} vs {q} {dq:?}");
-                    other_pointer += 1;
-                }
+                assert_eq!(p, q, "column {col} order {o}: pointers");
             }
         }
-        assert!(other_pointer * 1000 < cells, "{other_pointer} of {cells} pointers differ");
     }
 }

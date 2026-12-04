@@ -28,10 +28,10 @@
 //! One thread reads the windows into chunks, gives finished windows back to
 //! the reader and writes the chunks out in order; the others run streams.
 //!
-//! Where stitches happen depends on how fast the threads go, so the results
-//! match one thread's up to float rounding (and, where two answers score
-//! almost the same, occasionally a repeat's boundary or period), and can
-//! differ slightly from run to run.
+//! Where stitches happen depends on how fast the threads go, but the scores
+//! are exact integers (see [`Score`](crate::umatrix::Score)), so a stitched
+//! path is the one thread's path and the output is the same for any number
+//! of threads and from run to run.
 
 use std::collections::VecDeque;
 use std::io;
@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-use crate::cli::Settings;
+use crate::cli::{Settings, STREAM_MIN_CHUNK_WINDOWS};
 use crate::column_team::ColumnTeam;
 use crate::file_reader::FileReader;
 use crate::repeat::RepeatRegion;
@@ -63,6 +63,8 @@ enum ChunkState {
 #[allow(clippy::vec_box)]
 struct Chunk {
     index: usize,
+    /// Windows it takes at most.
+    limit: usize,
     seq_id: u64,
     name: String,
     start: u64,
@@ -163,6 +165,8 @@ struct State {
     quit: bool,
     /// Being read into.
     open: Option<usize>,
+    /// Windows of the open sequence in earlier chunks.
+    seq_windows: usize,
     /// A write failed: every thread stops.
     abort: bool,
     error: Option<io::Error>,
@@ -173,8 +177,11 @@ pub struct StreamScheduler {
     workers: usize,
     /// Chunks read ahead (see `read_windows`).
     horizon: usize,
-    /// Windows of a chunk.
+    /// Windows of a chunk (at most, see `chunk_limit`).
     chunk_windows: usize,
+    /// Without a plan (the input's length unknown, as on a pipe), chunks
+    /// grow along each sequence from the smallest (see `chunk_limit`).
+    grow_chunks: bool,
     /// `stream_cold_start`: no stitch before it.
     cold_start: u64,
     /// The columns a stream keeps (shortest step between looks for a
@@ -250,6 +257,7 @@ impl StreamScheduler {
             workers,
             horizon,
             chunk_windows,
+            grow_chunks: settings.stream_chunk == 0 && workers > 1,
             cold_start: stream_cold_start(p, ins, del),
             min_check_step: stream_keep_columns(p, ins, del),
             splits_columns: m.cells_per_column >= STEADY_TEAM_MIN_CELLS && m.max_period >= 3,
@@ -264,6 +272,7 @@ impl StreamScheduler {
                 reading_done: false,
                 quit: false,
                 open: None,
+                seq_windows: 0,
                 abort: false,
                 error: None,
             }),
@@ -376,10 +385,11 @@ impl StreamScheduler {
                 None => true,
                 Some(o) => st.chunks[o].seq_id != w.seq_id,
             };
-            if new_seq || st.chunks[st.open.unwrap()].windows.len() >= self.chunk_windows {
+            if new_seq || st.chunks[st.open.unwrap()].windows.len() >= st.chunks[st.open.unwrap()].limit {
                 if let Some(o) = st.open {
                     st.chunks[o].complete = true;
                     st.chunks[o].last_in_seq = new_seq;
+                    st.seq_windows += st.chunks[o].windows.len();
                 }
                 let c = self.new_chunk(st, &w, new_seq);
                 if let Some(o) = st.open {
@@ -407,10 +417,33 @@ impl StreamScheduler {
         (g, progress)
     }
 
+    /// The windows of the next chunk. Planned, every chunk has
+    /// `chunk_windows`. Otherwise a chunk has about 1 / workers of the
+    /// windows of its sequence read before it (from
+    /// `STREAM_MIN_CHUNK_WINDOWS` up to `chunk_windows`): the first chunks
+    /// give every thread work at once, and on a sequence shorter than
+    /// workers chunks of `chunk_windows` the last ones are still about a
+    /// thread's share of it, instead of leaving most threads idle. Each
+    /// boundary costs a little (see the module notes), and there are about
+    /// workers times the log of the sequence's length in chunks more of
+    /// them.
+    fn chunk_limit(&self, st: &State) -> usize {
+        if !self.grow_chunks {
+            return self.chunk_windows;
+        }
+        let share = st.seq_windows.div_ceil(self.workers);
+        self.chunk_windows.min((STREAM_MIN_CHUNK_WINDOWS as usize).max(share))
+    }
+
     fn new_chunk(&self, st: &mut State, first: &SequenceWindow, new_sequence: bool) -> usize {
         let index = st.chunks.end();
+        if new_sequence {
+            st.seq_windows = 0;
+        }
+        let limit = self.chunk_limit(st);
         st.chunks.list.push_back(Chunk {
             index,
+            limit,
             seq_id: first.seq_id,
             name: first.sequence_name.clone(),
             start: first.start,

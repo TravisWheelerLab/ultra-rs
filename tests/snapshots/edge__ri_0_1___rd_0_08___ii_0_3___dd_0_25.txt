@@ -52,17 +52,17 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-crlf	0	306	51	281.522003	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
-crlf	12	44	3	23.271709	AGC	1	0	AGC
-blank	0	49	7	36.742481	ACAGATT	1	0	ACAGATT
-blank	49	97	6	45.442635	AGGGTT	1	0	AGGGTT
-dup	0	58	2	55.344913	AT	2	0,34	AT,CG
-dup	0	59	1	60.368980	A	2	0,36	A,C
-iupac	39	94	3	29.453371	AGC	1	0	AGC
-iupac	93	149	2	48.344902	GT	1	0	GT
-one	1994	2601	5	655.515137	AAGGC	1	0	AAGGC
-one	5000	5900	3	985.338318	CTT	1	0	CTT
-no	0	54	6	52.092770	CCGGGG	1	0	CCGGGG
+crlf	0	306	51	281.533203	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG	1	0	AACGTTGCAGGATCAGCAGCAGCAGCAGCAGCAGCAGCAGCAGCATTACGG
+crlf	12	44	3	23.272461	AGC	1	0	AGC
+blank	0	49	7	36.744141	ACAGATT	1	0	ACAGATT
+blank	49	97	6	45.444336	AGGGTT	1	0	AGGGTT
+dup	0	58	2	55.346680	AT	2	0,34	AT,CG
+dup	0	59	1	60.371094	A	2	0,36	A,C
+iupac	39	94	3	29.456055	AGC	1	0	AGC
+iupac	93	149	2	48.347656	GT	1	0	GT
+one	1994	2601	5	655.546875	AAGGC	1	0	AAGGC
+one	5000	5900	3	985.362305	CTT	1	0	CTT
+no	0	54	6	52.094727	CCGGGG	1	0	CCGGGG
 ----------------------------
 Annotation Coverage: 0.2253 (2191 / 9726)
 ==== stderr ====
@@ -75,5 +75,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

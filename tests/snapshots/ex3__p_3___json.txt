@@ -56,63 +56,63 @@ status: 0
 "Start": 60,
 "Length": 21,
 "Period": 3,
-"Score": 5.012436,
+"Score": 5.015625,
 "Consensus": "TTT"},
 
 {"SequenceName": "80_AT",
 "Start": 413,
 "Length": 20,
 "Period": 2,
-"Score": 5.246902,
+"Score": 5.250000,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 899,
 "Length": 28,
 "Period": 2,
-"Score": 5.026392,
+"Score": 5.031250,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 2248,
 "Length": 43,
 "Period": 2,
-"Score": 8.314938,
+"Score": 8.322266,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 3070,
 "Length": 30,
 "Period": 1,
-"Score": 6.287586,
+"Score": 6.291992,
 "Consensus": "T"},
 
 {"SequenceName": "80_AT",
 "Start": 3732,
 "Length": 23,
 "Period": 3,
-"Score": 4.903801,
+"Score": 4.907227,
 "Consensus": "ATT"},
 
 {"SequenceName": "80_AT",
 "Start": 4557,
 "Length": 33,
 "Period": 3,
-"Score": 7.168022,
+"Score": 7.172852,
 "Consensus": "AAT"},
 
 {"SequenceName": "80_AT",
 "Start": 5658,
 "Length": 20,
 "Period": 2,
-"Score": 5.352585,
+"Score": 5.357422,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 8417,
 "Length": 711,
 "Period": 2,
-"Score": 98.258469,
+"Score": 98.352539,
 "Consensus": "AA"}]
 }----------------------------
 Annotation Coverage: 0.0949 (929 / 9791)
@@ -126,5 +126,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 1.4 MB to 257.4 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

@@ -32,12 +32,37 @@
 
 use std::sync::Arc;
 
-/// Score used for impossible transitions. A double in C++; it is converted to
-/// `f32` wherever it is stored into a float.
-pub const NEG_INF: f64 = -10000000000000.0;
+use crate::error::UltraError;
 
-/// `NEG_INF` as stored into a C++ `float`.
-pub const NEG_INF_F32: f32 = NEG_INF as f32;
+/*** SCORES ***/
+
+/// Scores are integers (C++ `score_t`): log2 odds in units of
+/// 1 / [`SCORE_SCALE`]. The model's scores are rounded to these units
+/// ([`UModel::calculate_scores`](crate::umodel::UModel::calculate_scores)),
+/// so every sum is exact, and the result does not depend on where the scores
+/// were last shifted (`SequenceStream::shift`), on the matrix buffer or on
+/// the threads.
+pub type Score = i32;
+pub const SCORE_SCALE: f64 = 1024.0;
+/// A cell no path reaches yet (before its first column): below every score a
+/// path can have, with room to add a few transitions without overflowing.
+pub const NEG_INF: Score = -(3 << 29); // -1.6e9
+/// The score of a probability of 0 (such as `--ii 0` or `-m 1`), in bits:
+/// finite, so that sums of scores stay exact and in range, and low enough
+/// that a path almost never takes it.
+pub const ZERO_PROBABILITY_BITS: f64 = -64.0;
+/// Every score the matrix holds lies between `-MAX_SCORE_BELOW` and
+/// `MAX_SCORE_ABOVE`: above `NEG_INF`, and clear of overflow when a few
+/// transitions and emissions are added (checked for the model and buffer by
+/// [`UModel::check_score_range`](crate::umodel::UModel::check_score_range)).
+pub const MAX_SCORE_BELOW: f64 = 1.4e9;
+pub const MAX_SCORE_ABOVE: f64 = 1.9e9;
+
+/// Score units to log2 odds, exactly (as a double).
+#[inline(always)]
+pub fn score_bits(units: i64) -> f64 {
+    units as f64 / SCORE_SCALE
+}
 
 /// Cell type (C++ `cell_type`, an `unsigned char`).
 pub type CellType = u8;
@@ -69,8 +94,8 @@ fn zeroed<T: Copy + Default>(n: Option<usize>) -> Option<Vec<T>> {
         return Some(Vec::new());
     }
     let layout = std::alloc::Layout::array::<T>(n).ok()?;
-    // SAFETY: the layout has a non-zero size; all-zero bits are a valid f32
-    // and i32 (the only types this is used with: 0.0 and 0), and the vector
+    // SAFETY: the layout has a non-zero size; all-zero bits are a valid i32
+    // (the only type this is used with), and the vector
     // takes ownership of an allocation made with the global allocator and
     // the layout of exactly n elements.
     unsafe {
@@ -144,13 +169,13 @@ pub struct UMatrix {
 
     /// Every row of the previous and the current column: column `c` is slot
     /// `c % 2`, `[slot * cells_per_column, (slot + 1) * cells_per_column)`.
-    pub full_columns: Vec<f32>,
+    pub full_columns: Vec<Score>,
     /// Background and match rows of every column, stored by order: order `o`
     /// (0 is the background row) of column `c` is at
     /// `o * history_stride() + c`. `history_rows()` orders of `length + 1`
     /// columns. Written when a column is complete. Order-major so that the
     /// look-backs of one order's indel cells are contiguous.
-    pub history: Vec<f32>,
+    pub history: Vec<Score>,
     /// The row of each order's match cell, `max_period` entries; entry 0 is
     /// the background row.
     pub match_rows: Vec<usize>,
@@ -172,7 +197,7 @@ pub struct UMatrix {
 
     /// Set for a path view: [`score_at`](Self::score_at) returns
     /// `path_scores[col]`.
-    pub path_scores: Option<Vec<f32>>,
+    pub path_scores: Option<Vec<f64>>,
 
     /// [`max_traceback_jump`](Self::max_traceback_jump).
     max_jump: i64,
@@ -257,14 +282,20 @@ impl SteadyState {
 }
 
 impl UMatrix {
+    /// As [`try_new`](Self::try_new); panics when the memory cannot be had.
+    pub fn new(maximum_period: i32, maximum_insertions: i32, maximum_deletions: i32, matrix_length: i32) -> Self {
+        Self::try_new(maximum_period, maximum_insertions, maximum_deletions, matrix_length)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
     /// C++ `UMatrix(maximumPeriod, maximumInsertions, maximumDeletions,
-    /// matrixLength)`.
-    pub fn new(
+    /// matrixLength)`. An error if the memory cannot be had.
+    pub fn try_new(
         maximum_period: i32,
         maximum_insertions: i32,
         maximum_deletions: i32,
         matrix_length: i32,
-    ) -> Self {
+    ) -> Result<Self, UltraError> {
         // int -> unsigned long long, as the C++ assignments do. A negative
         // indel count builds no indel cells (create_matrix narrows it back to
         // int), so it is stored as 0: the steady-state kernels take their
@@ -293,8 +324,8 @@ impl UMatrix {
             settle_list: Vec::new(),
             steady: SteadyState::default(),
         };
-        m.create_matrix();
-        m
+        m.create_matrix()?;
+        Ok(m)
     }
 
     /// Rows per traceback column (`max_period + 1`).
@@ -326,7 +357,7 @@ impl UMatrix {
     /// previous and the current column have every row; panics for others
     /// (their background and match rows are in [`score_at`](Self::score_at)).
     #[inline]
-    pub fn score_column(&self, col: usize) -> &[f32] {
+    pub fn score_column(&self, col: usize) -> &[Score] {
         assert!(self.is_full_column(col), "column {col} keeps only its background and match rows");
         let n = self.cells_per_column;
         let slot = col & 1;
@@ -334,7 +365,7 @@ impl UMatrix {
     }
 
     #[inline]
-    pub fn score_column_mut(&mut self, col: usize) -> &mut [f32] {
+    pub fn score_column_mut(&mut self, col: usize) -> &mut [Score] {
         assert!(self.is_full_column(col), "column {col} keeps only its background and match rows");
         let n = self.cells_per_column;
         let slot = col & 1;
@@ -344,7 +375,7 @@ impl UMatrix {
     /// The background (`order` 0) or order-`order` match score of column
     /// `col`.
     #[inline(always)]
-    pub fn history_at(&self, col: usize, order: usize) -> f32 {
+    pub fn history_at(&self, col: usize, order: usize) -> Score {
         self.history[order * self.history_stride() + col]
     }
 
@@ -375,15 +406,23 @@ impl UMatrix {
         &mut self.traceback_matrix[col * n..(col + 1) * n]
     }
 
-    /// The score of `row` in column `col`. Background and match rows are
-    /// kept for every column; insertion and deletion rows only for the
-    /// previous and the current column (panics otherwise). In a path view,
-    /// the path's score of column `col`.
+    /// The score of `row` in column `col` in bits: [`score_at`](Self::score_at),
+    /// or for a path view the path's score at `col` (exact either way).
     #[inline]
-    pub fn score_at(&self, col: usize, row: usize) -> f32 {
+    pub fn bits_at(&self, col: usize, row: usize) -> f64 {
         if let Some(ps) = &self.path_scores {
             return ps[col];
         }
+        score_bits(self.score_at(col, row) as i64)
+    }
+
+    /// The score of `row` in column `col`. Background and match rows are
+    /// kept for every column; insertion and deletion rows only for the
+    /// previous and the current column (panics otherwise). Not for a path
+    /// view (see [`bits_at`](Self::bits_at)).
+    #[inline]
+    pub fn score_at(&self, col: usize, row: usize) -> Score {
+        debug_assert!(self.path_scores.is_none(), "score_at on a path view");
         let d = self.cell_descriptions[row];
         if d.cell_type == CT_MATCH || d.cell_type == CT_BACKGROUND {
             self.history_at(col, d.order as usize)
@@ -404,23 +443,23 @@ impl UMatrix {
 
     /// C++ `currentScoreColumn`.
     #[inline]
-    pub fn current_score_column(&self) -> &[f32] {
+    pub fn current_score_column(&self) -> &[Score] {
         self.score_column(self.current_column_index)
     }
 
     #[inline]
-    pub fn current_score_column_mut(&mut self) -> &mut [f32] {
+    pub fn current_score_column_mut(&mut self) -> &mut [Score] {
         self.score_column_mut(self.current_column_index)
     }
 
     /// C++ `previousScoreColumn`.
     #[inline]
-    pub fn previous_score_column(&self) -> &[f32] {
+    pub fn previous_score_column(&self) -> &[Score] {
         self.score_column(self.previous_column_index)
     }
 
     #[inline]
-    pub fn previous_score_column_mut(&mut self) -> &mut [f32] {
+    pub fn previous_score_column_mut(&mut self) -> &mut [Score] {
         self.score_column_mut(self.previous_column_index)
     }
 
@@ -466,8 +505,8 @@ impl UMatrix {
     /// is the current column, read as it is being filled), or `NEG_INF` if
     /// `d >= length`.
     #[inline]
-    pub fn previous_score(&self, row: i32, d: i32) -> f32 {
-        let mut s = NEG_INF_F32;
+    pub fn previous_score(&self, row: i32, d: i32) -> Score {
+        let mut s = NEG_INF;
         // int d compared with unsigned long long length.
         if (d as i64 as u64) < self.length as u64 {
             let c = self.current_column_index.wrapping_sub(d as i64 as usize);
@@ -487,10 +526,10 @@ impl UMatrix {
         self.current_column_index = 1;
         self.previous_column_index = 0;
 
-        self.score_column_mut(0).fill(0.0);
+        self.score_column_mut(0).fill(0);
         let stride = self.history_stride();
         for o in 0..self.history_rows() {
-            self.history[o * stride] = 0.0;
+            self.history[o * stride] = 0;
         }
         let tbr = self.traceback_rows();
         self.traceback_matrix[..tbr].fill(0);
@@ -504,7 +543,7 @@ impl UMatrix {
     /// `min(max_insertions, i - 1)` `CT_INSERTION` rows (indel 1, 2, ...),
     /// then `min(max_deletions, i - 1)` `CT_DELETION` rows, all with
     /// `parent_index` = that match row.
-    pub fn create_matrix(&mut self) {
+    pub fn create_matrix(&mut self) -> Result<(), UltraError> {
         let max_period = self.max_period as u64;
         let max_ins = self.max_insertions as u64;
         let max_del = self.max_deletions as u64;
@@ -612,21 +651,19 @@ impl UMatrix {
 
         // Rust zero-fills where the C++ mallocs uninitialised memory. Every
         // cell is written before it is read on the paths ULTRA uses. A matrix
-        // too big for the memory ends the run with a message, as in the C++,
-        // instead of aborting the process.
+        // too big for the memory is an error, as in the C++, instead of
+        // aborting the process.
         let columns = (self.max_period + 1).checked_mul(self.length + 1);
         let (Some(full), Some(history), Some(traceback)) = (
-            zeroed::<f32>(Some(2 * self.cells_per_column)),
-            zeroed::<f32>(columns),
+            zeroed::<Score>(Some(2 * self.cells_per_column)),
+            zeroed::<Score>(columns),
             zeroed::<i32>(columns),
         ) else {
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            eprintln!(
+            return Err(UltraError::new(format!(
                 "Error: out of memory for a matrix of {} columns of periods up to {} (see --matrix_buffer and --mem)",
                 self.length,
                 self.max_period.saturating_sub(1)
-            );
-            std::process::exit(255);
+            )));
         };
         self.full_columns = full;
         self.history = history;
@@ -636,6 +673,7 @@ impl UMatrix {
 
         self.current_column_index = 1;
         self.previous_column_index = 0;
+        Ok(())
     }
 
     /// The largest number of columns one indel cell spans in the traceback.
@@ -646,24 +684,37 @@ impl UMatrix {
 
     /// A view onto a stored path, for `get_next_repeat` and `RepeatRegion`:
     /// only `cell_descriptions`, `cells_per_column`, `traceback` (`trace`),
-    /// `length` and [`score_at`](Self::score_at), which returns
-    /// `path_scores[col]`, are valid.
-    pub fn path_view(descriptions: Arc<[Cell]>, trace: Vec<i32>, path_scores: Vec<f32>, length: usize) -> UMatrix {
+    /// `length` and [`bits_at`](Self::bits_at), which returns
+    /// `path_scores[col]` (in bits), are valid.
+    pub fn path_view(descriptions: Arc<[Cell]>, trace: Vec<i32>, path_scores: Vec<f64>, length: usize) -> UMatrix {
+        UMatrix {
+            length,
+            cells_per_column: descriptions.len(),
+            cell_descriptions: descriptions,
+            traceback: trace,
+            path_scores: Some(path_scores),
+            ..UMatrix::empty()
+        }
+    }
+
+    /// A matrix of no cells, for a model used only for its scores
+    /// ([`UModel::scores_only`](crate::umodel::UModel::scores_only)).
+    pub fn empty() -> UMatrix {
         UMatrix {
             max_period: 0,
             max_insertions: 0,
             max_deletions: 0,
-            length,
-            cells_per_column: descriptions.len(),
+            length: 0,
+            cells_per_column: 0,
             full_columns: Vec::new(),
             history: Vec::new(),
             match_rows: Vec::new(),
             traceback_matrix: Vec::new(),
             current_column_index: 0,
             previous_column_index: 0,
-            cell_descriptions: descriptions,
-            traceback: trace,
-            path_scores: Some(path_scores),
+            cell_descriptions: Arc::from(Vec::new()),
+            traceback: Vec::new(),
+            path_scores: None,
             max_jump: 0,
             survivor_ring: Vec::new(),
             survivor_stamp: Vec::new(),
@@ -1105,7 +1156,7 @@ impl UMatrix {
     /// `adjustment` is added to every kept score. `shift` must be even (full
     /// columns are kept by parity) and leave the steady-state bounds
     /// satisfied.
-    pub fn shift_columns(&mut self, shift: usize, adjustment: f32) {
+    pub fn shift_columns(&mut self, shift: usize, adjustment: Score) {
         if shift == 0 {
             return;
         }
@@ -1115,15 +1166,17 @@ impl UMatrix {
         }
         let keep = self.previous_column_index - shift + 1;
 
+        // A cell no path reaches yet stays NEG_INF.
+        let adjust = |v: Score| if v == NEG_INF { v } else { v + adjustment };
         let stride = self.history_stride();
         for o in 0..self.history_rows() {
             let h = &mut self.history[o * stride..(o + 1) * stride];
             for k in 0..keep {
-                h[k] = h[k + shift] + adjustment;
+                h[k] = adjust(h[k + shift]);
             }
         }
         for v in self.full_columns.iter_mut() {
-            *v += adjustment;
+            *v = adjust(*v);
         }
 
         let rows_per = self.traceback_rows();
@@ -1178,12 +1231,11 @@ mod tests {
     fn previous_score_reads_back_from_the_current_column() {
         let mut m = UMatrix::new(3, 0, 0, 10);
         m.restart_matrix();
-        m.history[2] = 5.0; // order 0, column 2
+        m.history[2] = 5; // order 0, column 2
         m.move_to(4);
-        assert_eq!(m.previous_score(0, 2), 5.0);
-        assert_eq!(m.previous_score(0, 10), NEG_INF_F32);
-        assert_eq!(m.previous_score(0, -1), NEG_INF_F32);
-        assert_eq!(NEG_INF_F32.to_bits(), 0xd51184e7);
+        assert_eq!(m.previous_score(0, 2), 5);
+        assert_eq!(m.previous_score(0, 10), NEG_INF);
+        assert_eq!(m.previous_score(0, -1), NEG_INF);
     }
 
     /// A match path with an insertion: trace_from labels the columns inside
@@ -1247,9 +1299,9 @@ mod tests {
     /// A matrix that cannot be allocated is reported, not an abort.
     #[test]
     fn zeroed_reports_what_cannot_be_allocated() {
-        assert_eq!(zeroed::<f32>(Some(3)), Some(vec![0.0; 3]));
+        assert_eq!(zeroed::<Score>(Some(3)), Some(vec![0; 3]));
         assert_eq!(zeroed::<i32>(Some(0)), Some(Vec::new()));
-        assert_eq!(zeroed::<f32>(None), None);
+        assert_eq!(zeroed::<Score>(None), None);
         assert_eq!(zeroed::<i32>(Some(usize::MAX / 2)), None);
     }
 
@@ -1259,16 +1311,16 @@ mod tests {
         let stride = m.history_stride();
         let tbr = m.traceback_rows();
         for x in 0..12 {
-            m.history[x] = x as f32;
-            m.history[stride + x] = 100.0 + x as f32;
+            m.history[x] = x as Score;
+            m.history[stride + x] = 100 + x as Score;
             m.traceback_matrix[x * tbr] = x as i32;
             m.traceback[x] = x as i32;
         }
         m.move_to(11);
-        m.shift_columns(4, 0.5);
+        m.shift_columns(4, 1);
         assert_eq!((m.previous_column_index, m.current_column_index), (6, 7));
-        assert_eq!(m.history_at(0, 0), 4.5);
-        assert_eq!(m.history_at(6, 1), 110.5);
+        assert_eq!(m.history_at(0, 0), 5);
+        assert_eq!(m.history_at(6, 1), 111);
         assert_eq!(m.traceback_at(6, 0), 10);
         assert_eq!(m.traceback[7], 11);
     }

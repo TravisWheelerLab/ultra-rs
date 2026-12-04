@@ -1,6 +1,6 @@
 //! Analyses a whole sequence with one continuous run of the model, however
 //! long the sequence, in the memory of one buffer of columns. Port of
-//! `SequenceStream.hpp` / `SequenceStream.cpp` (ULTRA 1.4).
+//! `SequenceStream.hpp` / `SequenceStream.cpp` (ULTRA 1.4.2).
 //!
 //! When the buffer is full, every traceback path that can still end later is
 //! followed backwards at once ([`UMatrix::survivors`]). `commit` then does
@@ -12,13 +12,17 @@
 //!    window (a repeat going on past the cell stays open, see below), and the
 //!    matrix is shifted so that only the columns the model still looks back
 //!    at stay.
-//! 2. All paths go through at most [`SequenceStream::MAX_CANDIDATES`] cells
-//!    of a column (a long repeat keeps the paths at its multiples of the
-//!    period apart): each of those paths is kept for the columns before (a
-//!    segment), and a later commit, whose path comes in through one of the
-//!    cells, says which. This is as exact as 1. While walking into the next
-//!    chunk (`begin_walk`), 1 keeps its one path as a segment too, so that a
-//!    stitch may still be in its columns.
+//! 2. All paths go through a few cells of a column (a long repeat keeps the
+//!    paths at its multiples of the period apart; a homopolymer keeps one in
+//!    nearly every row): each of those paths is kept for the columns before
+//!    (a segment), and a later commit, whose path comes in through one of the
+//!    cells, says which. This is as exact as 1. A column with at most
+//!    [`SequenceStream::MAX_CANDIDATES`] cells is looked for first, then one
+//!    with any number. A kept path takes a few bytes per change of row (see
+//!    `KeptPath`), so a path that stays in one row costs nearly nothing
+//!    however long it is. While walking into the next chunk (`begin_walk`), 1
+//!    keeps its one path as a segment too, so that a stitch may still be in
+//!    its columns.
 //!    Failing that, the cut may be inside indels: two alignments of an array
 //!    side by side, one keeping itself alive with an indel every unit, have
 //!    a path inside an indel at nearly every column. Each such path is then
@@ -55,7 +59,7 @@ use crate::sequence_window::SequenceWindow;
 use crate::sparse_walk::SparseWalk;
 use crate::symbol::Symbol;
 use crate::ultra::process_repeat;
-use crate::umatrix::{Cell, CellAt, UMatrix, CT_BACKGROUND, CT_MATCH};
+use crate::umatrix::{score_bits, Cell, CellAt, Score, UMatrix, CT_BACKGROUND, CT_MATCH, SCORE_SCALE};
 use crate::umodel::UModel;
 
 /// Columns kept before a commit point beyond what the model looks back at.
@@ -66,8 +70,9 @@ const MIN_BUFFER_KEEPS: u64 = 8;
 /// The most memory the paths kept inside long repeats (case 2 above) may
 /// take, for a matrix of `matrix_bytes`: at least this many bytes, and
 /// [`STREAM_SEGMENT_BUDGET_MATRICES`] matrices. Past it a commit is forced:
-/// in a long array with little variation the paths at every multiple of the
-/// period stay apart to its end (a homopolymer keeps about every order).
+/// in a long array the paths at every multiple of the period stay apart to
+/// its end, and each takes a few bytes per change of row (at least a symbol
+/// per column for the segment).
 pub const STREAM_SEGMENT_BUDGET_MIN: f64 = 256.0 * 1024.0 * 1024.0;
 pub const STREAM_SEGMENT_BUDGET_MATRICES: f64 = 4.0;
 
@@ -224,12 +229,12 @@ impl StreamStats {
         if self.forced_commits == 0 {
             writeln!(
                 out,
-                "stream: no forced commits: results do not depend on --matrix_buffer (up to float rounding)"
+                "stream: no forced commits: results do not depend on --matrix_buffer or --threads"
             )?;
         } else {
             writeln!(
                 out,
-                "stream: {} inside repeats much longer than --matrix_buffer: the repeats around them may change with a larger --matrix_buffer",
+                "stream: {} inside repeats much longer than --matrix_buffer, whose paths outgrew the memory for them: the repeats around them may change with --matrix_buffer or --threads",
                 count(self.forced_commits, "forced commit", "forced commits")
             )?;
         }
@@ -327,12 +332,13 @@ impl PathWindow {
         window.read_id = 0; // (Ultra::deliver_repeats numbers the batches)
         let mut trace = vec![0i32; len + 2];
         trace[1..=len].copy_from_slice(tr);
-        // Relative to the first element: the repeats' scores are floats.
+        // Relative to the first element (exact: the scores are multiples of
+        // 1 / SCORE_SCALE, far from the limits of a double)
         let zero = if len > 0 { score[0] } else { score_before };
-        let mut s = vec![0f32; len + 2];
-        s[0] = (score_before - zero) as f32;
+        let mut s = vec![0f64; len + 2];
+        s[0] = score_before - zero;
         for j in 1..=len {
-            s[j] = (score[j - 1] - zero) as f32;
+            s[j] = score[j - 1] - zero;
         }
         s[len + 1] = s[len];
         let view = UMatrix::path_view(desc.clone(), trace, s, len + 2);
@@ -355,29 +361,86 @@ struct PathCell {
 /// case 2 above) ends at the indel's match cell, before the segment's last
 /// column, and a path of the next segment that goes on in it begins right
 /// after that cell, before that segment's start.
+/// A path of a segment: the row of each column as runs, and the score of
+/// each column less the path's `score_base`, in score units (exact, and in
+/// range: the path's columns were all in the matrix). Only the scores that
+/// are not the column before's plus the step of staying in the same
+/// background or match row (`stay_step`) are stored, so a path that stays in
+/// one row takes a few bytes however long it is.
+#[derive(Debug, Clone, Default)]
+struct KeptPath {
+    runs: Vec<KeptRun>,
+    /// By `at`.
+    scores: Vec<KeptScore>,
+    length: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptRun {
+    length: u32,
+    row: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptScore {
+    /// Column from the path's first.
+    at: u32,
+    value: Score,
+}
+
+impl KeptPath {
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<KeptPath>()
+            + self.runs.capacity() * std::mem::size_of::<KeptRun>()
+            + self.scores.capacity() * std::mem::size_of::<KeptScore>()
+    }
+
+    /// The row of column `x` from the path's first, -1 past its end.
+    fn row(&self, x: usize) -> i32 {
+        let mut x = x;
+        for r in &self.runs {
+            if x < r.length as usize {
+                return r.row;
+            }
+            x -= r.length as usize;
+        }
+        -1
+    }
+}
+
+/// Cells of a path, at columns from its first: `length` columns from
+/// `from`, all in `row`.
+#[derive(Debug, Clone, Copy)]
+struct SettledRun {
+    from: u32,
+    length: u32,
+    row: i32,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Segment {
     start: u64,
     seq: Vec<Symbol>,
+    /// The symbols of coordinates `lead_start .. start - 1`: those the
+    /// paths' scores look back at before `start` (see `stay_step`).
+    lead_start: u64,
+    lead: Vec<Symbol>,
     /// The cell each path ends in.
     end: Vec<PathCell>,
     /// The cell it goes on in before its first.
     enter: Vec<PathCell>,
-    trace: Vec<Vec<i32>>,
-    /// Score of each column less `score_base` (float is as precise as the
-    /// repeats' own scores, which are floats from the path's start).
-    score: Vec<Vec<f32>>,
+    paths: Vec<KeptPath>,
     score_base: Vec<f64>,
     /// `begin_provisional`: as `ExtractJob::settled`, for the segment's
     /// columns. Every path goes through these cells: none ends before one
     /// (it would be inside an indel there).
     settled: Vec<i32>,
-    /// `begin_provisional`, by path: the cells (column from the path's
-    /// first, row) settled from its last cell alone, and the order of its
-    /// enter cell if that is one (-1 if not). They hold for the path a later
-    /// commit picks if its own cells settle down to one cell at the last
-    /// column, the path's (see `resolve_segments`).
-    path_settled: Vec<Vec<(usize, i32)>>,
+    /// `begin_provisional`, by path: the cells settled from its last cell
+    /// alone, and the order of its enter cell if that is one (-1 if not).
+    /// They hold for the path a later commit picks if its own cells settle
+    /// down to one cell at the last column, the path's (see
+    /// `resolve_segments`).
+    path_settled: Vec<Vec<SettledRun>>,
     path_enter: Vec<i32>,
     /// The order of the cell of the column before `start` that the last
     /// columns settled when it was kept (-1 if none).
@@ -392,6 +455,106 @@ impl Segment {
 
     fn first(&self, i: usize) -> u64 {
         self.enter[i].coord.wrapping_add(1)
+    }
+
+    /// The symbol of coordinate `c`, `None` if the segment does not hold it.
+    fn symbol(&self, c: u64) -> Option<Symbol> {
+        if c >= self.start {
+            return self.seq.get((c - self.start) as usize).copied();
+        }
+        if c < self.lead_start {
+            return None;
+        }
+        self.lead.get((c - self.lead_start) as usize).copied()
+    }
+
+    /// The score of column `coord` of a path in `row`, less that of the
+    /// column before when the path is in `row` there too, if a background or
+    /// match row and the segment holds the symbols it reads; `None`
+    /// otherwise.
+    fn stay_step(&self, model: &UModel, row: i32, coord: u64) -> Option<Score> {
+        let d = &model.matrix.cell_descriptions[row as usize];
+        if d.cell_type == CT_BACKGROUND {
+            let b = CT_BACKGROUND as usize;
+            return Some(model.tscore[b][b]);
+        }
+        if d.cell_type != CT_MATCH || coord < d.order as u64 {
+            return None;
+        }
+        let s = self.symbol(coord)? as usize;
+        let before = self.symbol(coord - d.order as u64)? as usize;
+        let m = CT_MATCH as usize;
+        Some(model.tscore[m][m] + model.mscore[before][s] - model.bscore[s])
+    }
+
+    /// The `KeptPath` of columns from coordinate `first` with rows `trace`
+    /// and scores `score`.
+    fn keep_path(&self, model: &UModel, first: u64, trace: &[i32], score: &[Score]) -> KeptPath {
+        let mut kp = KeptPath { length: trace.len(), ..KeptPath::default() };
+        for (x, &row) in trace.iter().enumerate() {
+            match kp.runs.last_mut() {
+                Some(r) if r.row == row => r.length += 1,
+                _ => kp.runs.push(KeptRun { length: 1, row }),
+            }
+            // (a step is exact: the stored score is the same either way)
+            let stays = x > 0
+                && trace[x - 1] == row
+                && self
+                    .stay_step(model, row, first + x as u64)
+                    .is_some_and(|step| score[x - 1] as i64 + step as i64 == score[x] as i64);
+            if !stays {
+                kp.scores.push(KeptScore { at: x as u32, value: score[x] });
+            }
+        }
+        kp.runs.shrink_to_fit();
+        kp.scores.shrink_to_fit();
+        kp
+    }
+
+    /// Path `i` as its first `len` columns' rows and scores (either may be
+    /// `None`).
+    fn expand_path(
+        &self,
+        model: &UModel,
+        i: usize,
+        len: usize,
+        mut trace: Option<&mut Vec<i32>>,
+        mut score: Option<&mut Vec<Score>>,
+    ) {
+        let kp = &self.paths[i];
+        let first = self.first(i);
+        let len = len.min(kp.length);
+        let (mut x, mut next) = (0usize, 0usize);
+        let mut last: Score = 0;
+        for r in &kp.runs {
+            let mut k = 0;
+            while k < r.length && x < len {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(r.row);
+                }
+                if let Some(s) = score.as_deref_mut() {
+                    if next < kp.scores.len() && kp.scores[next].at as usize == x {
+                        last = kp.scores[next].value;
+                        next += 1;
+                    } else {
+                        last += self.stay_step(model, r.row, first + x as u64).unwrap_or(0);
+                    }
+                    s.push(last);
+                }
+                k += 1;
+                x += 1;
+            }
+            if x >= len {
+                break;
+            }
+        }
+    }
+
+    /// The score of column `x` of path `i`.
+    fn path_score_at(&self, model: &UModel, i: usize, x: usize) -> Score {
+        let mut score = Vec::new();
+        self.expand_path(model, i, x + 1, None, Some(&mut score));
+        *score.last().expect("a column of the path")
     }
 }
 
@@ -713,8 +876,8 @@ pub struct SequenceStream<'m> {
     scan_from: usize,
     /// Coordinate of `buf.seq[0]`.
     base: u64,
-    /// True score = stored score + offset.
-    offset: f64,
+    /// True score = stored score + offset, in score units.
+    offset: i64,
     /// Symbols since the indel rows were redone.
     since_anchor: usize,
 
@@ -738,6 +901,7 @@ pub struct SequenceStream<'m> {
 }
 
 impl<'m> SequenceStream<'m> {
+    /// Cells of a cut looked for first (see case 2 above).
     pub const MAX_CANDIDATES: usize = 64;
     /// Symbols.
     pub const REANCHOR_EVERY: usize = 16384;
@@ -770,7 +934,7 @@ impl<'m> SequenceStream<'m> {
         }
 
         let matrix_bytes = (matrix.max_period + 1) as f64 * (matrix.length + 1) as f64 * 8.0;
-        let segment_budget = stream_segment_budget(matrix_bytes) as usize;
+        let segment_budget = settings.segment_budget.unwrap_or(stream_segment_budget(matrix_bytes) as usize);
 
         let mut splitter = SplitWindow::new();
         if !settings.no_split {
@@ -815,7 +979,7 @@ impl<'m> SequenceStream<'m> {
             n: 0,
             scan_from: 1,
             base: 0,
-            offset: 0.0,
+            offset: 0,
             since_anchor: 0,
             segments: Vec::new(),
             segment_context: Path::default(),
@@ -883,7 +1047,7 @@ impl<'m> SequenceStream<'m> {
         self.n = 0;
         self.scan_from = 1;
         self.base = start;
-        self.offset = 0.0;
+        self.offset = 0;
         self.drop_segments();
         self.after_forced = false;
         self.shared.computed_end.store(start, Ordering::Release);
@@ -1035,13 +1199,6 @@ impl<'m> SequenceStream<'m> {
         out.append(&mut lock(&self.shared.ext).done);
     }
 
-    /// What a segment of columns `scan_from..=cut` with `paths` paths takes:
-    /// a symbol per column, and a row and a score per column and path.
-    fn segment_bytes(&self, cut: usize, paths: usize) -> usize {
-        let cols = if cut >= self.scan_from { cut - self.scan_from + 1 } else { 0 };
-        cols * (std::mem::size_of::<Symbol>() + paths * (4 + 4))
-    }
-
     fn path_score(&self, col: usize) -> f64 {
         let m = &self.model.matrix;
         let mut row = m.traceback[col];
@@ -1049,7 +1206,7 @@ impl<'m> SequenceStream<'m> {
         if d.cell_type != CT_MATCH && d.cell_type != CT_BACKGROUND {
             row = d.parent_index;
         }
-        m.score_at(col, row as usize) as f64 + self.offset
+        score_bits(m.score_at(col, row as usize) as i64 + self.offset)
     }
 
     fn append_columns(&self, p: &mut Path, from: usize, to: usize) {
@@ -1195,66 +1352,69 @@ impl<'m> SequenceStream<'m> {
         // final, and the repeat stays open.
         let mut live: Vec<CellAt> = Vec::new();
         let mut cut = self.model.matrix.survivors(last, min_cut, 1, &mut live, false);
-        let fits = |s: &Self, cut: usize, paths: usize| s.pending_bytes + s.segment_bytes(cut, paths) <= s.segment_budget;
-        if cut != 0 && self.walk_mode && fits(self, cut, 1) {
+        // Every background and match row
+        let all_rows = self.model.matrix.max_period;
+        if cut != 0 && self.walk_mode && self.add_segment(cut, &live) {
             // Walking into the next chunk, the path is kept as a segment:
             // the stitch may still be in it (and the columns after the
             // stitch are the next chunk's anyway).
-            self.add_segment(cut, &live);
         } else if cut != 0 {
             let row = self.model.matrix.match_rows[live[0].order as usize] as i32;
             cut = self.commit_path(cut, row, cut, false);
         } else {
-            cut = self.model.matrix.survivors(last, min_cut, Self::MAX_CANDIDATES, &mut live, false);
-            if cut != 0 && fits(self, cut, live.len()) {
-                // A few paths are left (the period and its multiples, say):
-                // keep each of them until a later commit says which one it
-                // is.
-                self.stats.multi_commits += 1;
-                self.add_segment(cut, &live);
-            } else {
-                cut = self.model.matrix.survivors(last, min_cut, Self::MAX_CANDIDATES, &mut live, true);
-                if cut != 0 && fits(self, cut, live.len()) {
-                    // The same, with paths inside indels at the cut (see case
-                    // 2 above). Only where there is no cut without: those are
-                    // the cuts an unlimited buffer would make.
+            // A few paths are left (the period and its multiples, say): keep
+            // each of them until a later commit says which one it is. Then
+            // the same with paths inside indels at the cut (see case 2
+            // above): only where there is no cut without, those are the cuts
+            // an unlimited buffer would make. Then the same with more paths
+            // than that (a homopolymer keeps one in nearly every row).
+            let mut kept = false;
+            for (most, mid_jump) in
+                [(Self::MAX_CANDIDATES, false), (Self::MAX_CANDIDATES, true), (all_rows, false), (all_rows, true)]
+            {
+                cut = self.model.matrix.survivors(last, min_cut, most, &mut live, mid_jump);
+                if cut != 0 && self.add_segment(cut, &live) {
                     self.stats.multi_commits += 1;
-                    self.stats.indel_cuts += 1;
-                    self.add_segment(cut, &live);
-                } else {
-                    // No point every path goes through (or the kept paths
-                    // would take too much memory): commit the best path so
-                    // far, at a background column of it in the middle half of
-                    // the buffer if there is one.
-                    self.stats.forced_commits += 1;
-                    cut = 0;
-                    let m = &mut self.model.matrix;
-                    let best = m.best_row_at(last);
-                    m.trace_from(last, best, self.scan_from, None, None);
-                    let lo = self.scan_from + quarter;
-                    let mut x = last - quarter;
-                    while x >= lo {
-                        if m.traceback[x] == 0 {
-                            cut = x;
-                            break;
-                        }
-                        x -= 1;
+                    if mid_jump {
+                        self.stats.indel_cuts += 1;
                     }
-                    if cut == 0 {
-                        // Inside a repeat: cut at a match column (an indel
-                        // column keeps no score of its row).
-                        cut = last - 2 * quarter;
-                        while cut > self.scan_from
-                            && m.cell_descriptions[m.traceback[cut] as usize].cell_type != CT_MATCH
-                        {
-                            cut -= 1;
-                        }
-                    }
-                    self.commit_path(last, best, cut, false);
-                    self.after_forced = true;
-                    let m = &self.model.matrix;
-                    self.forced_order = m.cell_descriptions[m.traceback[cut] as usize].order;
+                    kept = true;
+                    break;
                 }
+            }
+            if !kept {
+                // No point every path goes through (or the kept paths
+                // would take too much memory): commit the best path so
+                // far, at a background column of it in the middle half of
+                // the buffer if there is one.
+                self.stats.forced_commits += 1;
+                cut = 0;
+                let m = &mut self.model.matrix;
+                let best = m.best_row_at(last);
+                m.trace_from(last, best, self.scan_from, None, None);
+                let lo = self.scan_from + quarter;
+                let mut x = last - quarter;
+                while x >= lo {
+                    if m.traceback[x] == 0 {
+                        cut = x;
+                        break;
+                    }
+                    x -= 1;
+                }
+                if cut == 0 {
+                    // Inside a repeat: cut at a match column (an indel
+                    // column keeps no score of its row).
+                    cut = last - 2 * quarter;
+                    while cut > self.scan_from
+                        && m.cell_descriptions[m.traceback[cut] as usize].cell_type != CT_MATCH
+                    {
+                        cut -= 1;
+                    }
+                }
+                self.commit_path(last, best, cut, false);
+                self.after_forced = true;
+                let m = &self.model.matrix;
+                self.forced_order = m.cell_descriptions[m.traceback[cut] as usize].order;
             }
         }
         self.shift(cut);
@@ -1262,45 +1422,73 @@ impl<'m> SequenceStream<'m> {
 
     /// Keeps the paths that end in each of the cells `live` (of column
     /// `cut`, or, for a path inside an indel at `cut`, before it), for
-    /// columns `scan_from..=cut`, as a segment (see `resolve_segments`).
-    fn add_segment(&mut self, cut: usize, live: &[CellAt]) {
-        if self.segments.is_empty() {
-            self.segment_context = self.context_path();
-        }
+    /// columns `scan_from..=cut`, as a segment (see `resolve_segments`),
+    /// unless the segments would then take more than the segment budget.
+    /// Returns whether it did.
+    fn add_segment(&mut self, cut: usize, live: &[CellAt]) -> bool {
         let mut g = Segment { start: self.coord(self.scan_from), enter_settled: -1, ..Segment::default() };
         g.seq.extend_from_slice(&self.buf.seq[self.scan_from - 1..cut]);
-        let mut bytes = g.seq.len() * std::mem::size_of::<Symbol>();
+        // Each path's columns, rows and scores, then the symbols before
+        // start that their scores look back at
+        let mut traced: Vec<(usize, Vec<i32>, Vec<Score>)> = Vec::with_capacity(live.len());
+        let mut first_of_all = self.scan_from;
         for c in live {
             let mut below = -1i32;
             let row = self.model.matrix.match_rows[c.order as usize] as i32;
             let first = self.trace_into(c.col, row, &mut below);
+            first_of_all = first_of_all.min(first);
             let score_base = self.path_score(first);
             let mut t = Vec::with_capacity(c.col + 1 - first);
             let mut sc = Vec::with_capacity(c.col + 1 - first);
             for x in first..=c.col {
                 t.push(self.model.matrix.traceback[x]);
-                sc.push((self.path_score(x) - score_base) as f32);
+                sc.push(((self.path_score(x) - score_base) * SCORE_SCALE).round() as i64 as Score);
             }
-            bytes += t.len() * (4 + 4);
             g.end.push(PathCell { coord: self.coord(c.col), order: c.order });
             let below_order =
                 if below >= 0 { self.model.matrix.cell_descriptions[below as usize].order } else { -1 };
             g.enter.push(PathCell { coord: self.coord(first - 1), order: below_order });
-            g.trace.push(t);
-            g.score.push(sc);
             g.score_base.push(score_base);
             let mut rows = Vec::new();
             let enter = if self.keep_settled { self.append_settled(&mut rows, first, c.col, c.order) } else { -1 };
             g.path_enter.push(enter);
-            let cells: Vec<(usize, i32)> =
-                rows.iter().enumerate().filter(|(_, &r)| r >= 0).map(|(k, &r)| (k, r)).collect();
-            self.pending_bytes += cells.len() * std::mem::size_of::<(usize, i32)>();
-            g.path_settled.push(cells);
+            let mut runs: Vec<SettledRun> = Vec::new();
+            for (x, &r) in rows.iter().enumerate() {
+                if r < 0 {
+                    continue;
+                }
+                match runs.last_mut() {
+                    Some(b) if b.row == r && (b.from + b.length) as usize == x => b.length += 1,
+                    _ => runs.push(SettledRun { from: x as u32, length: 1, row: r }),
+                }
+            }
+            g.path_settled.push(runs);
+            traced.push((first, t, sc));
+        }
+        let back = self.model.matrix.max_period;
+        let lead_col = if first_of_all > back { first_of_all - back } else { 1 };
+        g.lead_start = self.coord(lead_col);
+        if lead_col < self.scan_from {
+            g.lead.extend_from_slice(&self.buf.seq[lead_col - 1..self.scan_from - 1]);
+        }
+
+        let mut bytes = (g.seq.len() + g.lead.len()) * std::mem::size_of::<Symbol>();
+        for (k, (first, t, sc)) in traced.iter().enumerate() {
+            let kp = g.keep_path(self.model, self.coord(*first), t, sc);
+            bytes += kp.bytes() + g.path_settled[k].len() * std::mem::size_of::<SettledRun>();
+            g.paths.push(kp);
         }
         if self.keep_settled {
             let mut settled = Vec::new();
             g.enter_settled = self.append_settled(&mut settled, self.scan_from, cut, -1);
             g.settled = settled;
+            bytes += g.settled.len() * std::mem::size_of::<i32>();
+        }
+        if self.pending_bytes + bytes > self.segment_budget {
+            return false;
+        }
+        if self.segments.is_empty() {
+            self.segment_context = self.context_path();
         }
         self.pending_bytes += bytes;
         self.segments.push(g);
@@ -1314,13 +1502,14 @@ impl<'m> SequenceStream<'m> {
             let mut kept = 0usize;
             for i in 0..earlier.end.len() {
                 if !later.enter.contains(&earlier.end[i]) {
+                    self.pending_bytes -= earlier.paths[i].bytes()
+                        + earlier.path_settled[i].len() * std::mem::size_of::<SettledRun>();
                     continue;
                 }
                 if kept != i {
                     earlier.end[kept] = earlier.end[i];
                     earlier.enter[kept] = earlier.enter[i];
-                    earlier.trace.swap(kept, i);
-                    earlier.score.swap(kept, i);
+                    earlier.paths.swap(kept, i);
                     earlier.score_base[kept] = earlier.score_base[i];
                     earlier.path_settled.swap(kept, i);
                     earlier.path_enter[kept] = earlier.path_enter[i];
@@ -1329,12 +1518,12 @@ impl<'m> SequenceStream<'m> {
             }
             earlier.end.truncate(kept);
             earlier.enter.truncate(kept);
-            earlier.trace.truncate(kept);
-            earlier.score.truncate(kept);
+            earlier.paths.truncate(kept);
             earlier.score_base.truncate(kept);
             earlier.path_settled.truncate(kept);
             earlier.path_enter.truncate(kept);
         }
+        true
     }
 
     /// The path goes on from cell `below` at the end of the last segment:
@@ -1353,7 +1542,7 @@ impl<'m> SequenceStream<'m> {
         // The segments whose path's own settled cells hold
         let chain = self.chain_segments(enter);
         let last = self.segments.len() - 1;
-        let len = self.segments[last].trace[pick[last]].len();
+        let len = self.segments[last].paths[pick[last]].length;
         self.picked_path(p, &pick, last, len);
         if let Some(settled) = settled {
             // By coordinate: element k of p is at p.coord + k
@@ -1373,8 +1562,10 @@ impl<'m> SequenceStream<'m> {
                     }
                 }
                 if chain[k] == pick[k] as i32 {
-                    for &(c, r) in &g.path_settled[pick[k]] {
-                        put(g.first(pick[k]) + c as u64, r);
+                    for r in &g.path_settled[pick[k]] {
+                        for x in 0..r.length {
+                            put(g.first(pick[k]) + (r.from + x) as u64, r.row);
+                        }
                     }
                 }
             }
@@ -1412,11 +1603,10 @@ impl<'m> SequenceStream<'m> {
         for k in 0..=last {
             let g = &self.segments[k];
             let i = pick[k];
-            let n = if k < last { g.trace[i].len() } else { len };
-            p.trace.extend_from_slice(&g.trace[i][..n]);
-            for x in 0..n {
-                p.score.push(g.score_base[i] + g.score[i][x] as f64);
-            }
+            let n = if k < last { g.paths[i].length } else { len };
+            let mut score = Vec::with_capacity(n);
+            g.expand_path(self.model, i, n, Some(&mut p.trace), Some(&mut score));
+            p.score.extend(score.iter().map(|&v| g.score_base[i] + score_bits(v as i64)));
         }
         let mut k = 0;
         while k <= last && p.seq.len() < p.trace.len() {
@@ -1513,7 +1703,7 @@ impl<'m> SequenceStream<'m> {
             let adjustment = -self.model.matrix.history_at(shift, 0);
             self.buf.seq.copy_within(shift..self.n, 0);
             self.model.matrix.shift_columns(shift, adjustment);
-            self.offset -= adjustment as f64;
+            self.offset -= adjustment as i64;
             self.n -= shift;
             self.base += shift as u64;
         }
@@ -1587,7 +1777,7 @@ impl<'m> SequenceStream<'m> {
             let r = self.model.matrix.match_rows[all[k] as usize] as i32;
             let c = self.base + x as u64 - 1;
             if wanted(c, r) {
-                let score = self.model.matrix.score_at(x, r as usize) as f64 + self.offset;
+                let score = score_bits(self.model.matrix.score_at(x, r as usize) as i64 + self.offset);
                 return Some((c, r, score));
             }
         }
@@ -1613,13 +1803,15 @@ impl<'m> SequenceStream<'m> {
             }
             if chain[k] >= 0 {
                 let ci = chain[k] as usize;
-                for &(c, r) in &g.path_settled[ci] {
-                    let at = g.first(ci) + c as u64;
-                    if at < start {
-                        continue;
+                for r in &g.path_settled[ci] {
+                    for x in 0..r.length {
+                        let at = g.first(ci) + (r.from + x) as u64;
+                        if at < start || (at - start) as usize >= settled.len() {
+                            continue;
+                        }
+                        settled[(at - start) as usize] = r.row;
+                        path[(at - start) as usize] = chain[k];
                     }
-                    settled[(at - start) as usize] = r;
-                    path[(at - start) as usize] = chain[k];
                 }
             }
             for j in (0..settled.len()).rev() {
@@ -1633,7 +1825,7 @@ impl<'m> SequenceStream<'m> {
                 let i = if path[j] >= 0 { path[j] as usize } else { 0 };
                 // (every path has the columns of a cell they all go through)
                 let x = (c - g.first(i)) as usize;
-                let score = g.score_base[i] + g.score[i][x] as f64;
+                let score = g.score_base[i] + score_bits(g.path_score_at(self.model, i, x) as i64);
                 let row = settled[j];
                 self.settled_segment = k;
                 self.settled_path = i;
@@ -1670,7 +1862,7 @@ impl<'m> SequenceStream<'m> {
         }
         let sp = self.settled_path;
         let j = (cut_coord - g.first(sp)) as usize;
-        if g.trace[sp][j] != cut_row {
+        if g.paths[sp].row(j) != cut_row {
             return None;
         }
         let enter = g.enter[sp];
@@ -1908,19 +2100,18 @@ mod tests {
     /// A stream with the smallest buffer (a commit every few hundred
     /// columns, repeats kept open over many of them, paths kept as segments)
     /// finds the repeats of one with a buffer as long as the sequence, with
-    /// the same scores up to float rounding, when no commit is forced. (With
-    /// -p 45 -i 0 -d 0 two repeats on this sequence start 2 and 4 bases
-    /// earlier with the small buffer, though no commit is forced: the C++
-    /// ULTRA 1.4 gives the same results with either buffer.)
+    /// the same scores, when no commit is forced. (With float scores, up to
+    /// ULTRA 1.4.0, two repeats on the -p 45 -i 0 -d 0 sequence started 2 and
+    /// 4 bases earlier with the small buffer.)
     #[test]
     fn the_buffer_changes_nothing_without_forced_commits() {
-        for (p, ins, del, moved) in [(20u64, 3u64, 3u64, 0usize), (6, 10, 10, 0), (45, 0, 0, 2)] {
+        for (p, ins, del) in [(20u64, 3u64, 3u64), (6, 10, 10), (45, 0, 0)] {
             let mut s = Settings::new();
             s.max_period = p;
             s.max_insert = ins;
             s.max_delete = del;
             s.run_without_reader = true;
-            s.assign_settings();
+            s.assign_settings().unwrap();
             let settings = Arc::new(s);
             let seq = sequence(60_000, p * 31 + ins);
             let small = settings.stream_min_buffer() as usize;
@@ -1929,18 +2120,7 @@ mod tests {
             assert_eq!(stats.forced_commits, 0, "-p {p}: {stats:?}");
             assert!(stats.commits > 20, "-p {p}: {stats:?}");
             assert_eq!(stats.unresolved, 0);
-            assert_eq!(got.len(), want.len(), "-p {p}");
-            let mut differ = 0;
-            for (g, w) in got.iter().zip(&want) {
-                assert_eq!((g.0 + g.1, g.2), (w.0 + w.1, w.2), "-p {p}: the end and period of {g:?} vs {w:?}");
-                if g.0 != w.0 {
-                    differ += 1;
-                } else {
-                    // (floats summed from columns tens of thousands apart)
-                    assert!((g.3 - w.3).abs() <= 1e-3 * w.3.abs().max(50.0), "-p {p}: {g:?} vs {w:?}");
-                }
-            }
-            assert_eq!(differ, moved, "-p {p}");
+            assert_eq!(got, want, "-p {p}");
         }
     }
 

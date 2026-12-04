@@ -52,22 +52,22 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-seq0	3202	3235	1	7.021033	C	2	0,15	T,*
-seq0	5084	5163	3	76.018074	ACG	1	0	ACG
-seq0	6831	6852	1	13.287489	A	1	0	A
-seq0	12288	12324	6	14.379395	AATCAC	1	0	AATCAC
-seq0	15012	15147	5	127.520912	ACATC	1	0	ACATC
-seq0	17815	17906	3	85.353302	CCT	1	0	CCT
-seq0	18954	19068	6	119.736801	ATGCTG	1	0	ATGCTG
-seq0	23916	23978	5	61.033691	AAATG	1	0	AAATG
-seq0	25629	25691	2	60.170467	CT	2	0,35	CT,AA
-seq0	29396	29456	2	5.374450	TT	1	0	TT
-seq0	31413	31625	6	67.321869	AGGGGT	3	0,77,109	**TGGG,ATGGGT,**T*GG
-seq0	33856	34054	6	202.525024	AAGCGT	1	0	AAGCGT
-seq0	35712	35839	4	109.565277	ATGT	1	0	ATGT
-seq0	35837	35892	5	50.023209	CGTGG	1	0	CGTGG
-seq0	39206	39242	2	23.522076	GG	2	0,21	GG,CG
-seq0	41554	41752	6	232.462540	CTTTTT	1	0	CTTTTT
+seq0	3202	3235	1	7.025391	C	2	0,15	T,*
+seq0	5084	5163	3	76.035156	ACG	1	0	ACG
+seq0	6831	6852	1	13.291016	A	1	0	A
+seq0	12288	12324	6	14.384766	AATCAC	1	0	AATCAC
+seq0	15012	15147	5	127.549805	ACATC	1	0	ACATC
+seq0	17815	17906	3	85.373047	CCT	1	0	CCT
+seq0	18954	19068	6	119.761719	ATGCTG	1	0	ATGCTG
+seq0	23916	23978	5	61.046875	AAATG	1	0	AAATG
+seq0	25629	25691	2	60.183594	CT	2	0,35	CT,AA
+seq0	29396	29456	2	5.381836	TT	1	0	TT
+seq0	31413	31625	6	67.361328	ATGGGG	3	0,77,117	**TGGG,ATGGGT,*GGG*T
+seq0	33856	34054	6	202.568359	AAGCGT	1	0	AAGCGT
+seq0	35712	35839	4	109.590820	ATGT	1	0	ATGT
+seq0	35837	35892	5	50.034180	CGTGG	1	0	CGTGG
+seq0	39206	39242	2	23.528320	GG	2	0,21	GG,CG
+seq0	41554	41752	6	232.506836	CTTTTT	1	0	CTTTTT
 ----------------------------
 Annotation Coverage: 0.0363 (1517 / 41752)
 ==== stderr ====
@@ -81,7 +81,7 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 28 KB to 256.0 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 ==== file masked.fa ====
 >seq0 synthetic sequence 0

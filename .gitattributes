@@ -1,0 +1,4 @@
+# Snapshot files and test inputs hold program input and output byte for
+# byte, some of it with \r\n line endings: no end-of-line conversion.
+tests/snapshots/** -text
+tests/ultrafast_snapshots/** -text

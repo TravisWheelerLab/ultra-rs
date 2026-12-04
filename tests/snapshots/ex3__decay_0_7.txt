@@ -52,18 +52,18 @@ status: 0
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	49	175	16	3.864242	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
-80_AT	872	938	8	5.299212	AATTATAT	1	0	AATTATAT
-80_AT	1023	1067	6	7.091923	AAAATT	1	0	AAAATT
-80_AT	2248	2291	2	7.690018	AT	1	0	AT
-80_AT	3070	3100	1	5.942539	T	1	0	T
-80_AT	3870	3965	15	7.463047	AAATTTATATATATT	1	0	AAATTTATATATATT
-80_AT	4356	4400	10	8.058205	AAAATTATAT	1	0	AAAATTATAT
-80_AT	4404	4535	5	160.038879	AAAGC	1	0	AAAGC
-80_AT	4557	4590	3	6.262756	AAT	1	0	AAT
-80_AT	4938	4999	6	4.976128	AAAAAT	2	0,31	**ATAA,**C*AA
-80_AT	5413	5513	13	8.271767	AAAATTAATAATT	1	0	AAAATTAATAATT
-80_AT	8406	9134	7	953.460144	AAAATAC	1	0	AAAATAC
+80_AT	49	175	16	3.877930	AATATTCTTAATATTT	1	0	AATATTCTTAATATTT
+80_AT	872	938	8	5.306641	AATTATAT	1	0	AATTATAT
+80_AT	1023	1067	6	7.096680	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.696289	AT	1	0	AT
+80_AT	3070	3100	1	5.946289	T	1	0	T
+80_AT	3870	3965	15	7.476562	AAATTTATATATATT	1	0	AAATTTATATATATT
+80_AT	4356	4400	10	8.062500	AAAATTATAT	1	0	AAAATTATAT
+80_AT	4404	4535	5	160.068359	AAAGC	1	0	AAAGC
+80_AT	4557	4590	3	6.266602	AAT	1	0	AAT
+80_AT	4938	4999	6	4.986328	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	5413	5513	13	8.288086	AAAATTAATAATT	1	0	AAAATTAATAATT
+80_AT	8406	9134	7	953.633789	AAAATAC	1	0	AAAATAC
 ----------------------------
 Annotation Coverage: 0.1533 (1501 / 9791)
 ==== stderr ====
@@ -76,5 +76,5 @@ Paths kept per thread inside satellite arrays: up to 256.0 MB
 Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
 *Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
-*Results can depend on the matrix buffer only inside repeats longer than about the buffer (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================

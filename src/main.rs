@@ -3,13 +3,14 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
+use ultra_repeats::error::UltraError;
 use ultra_repeats::cli::{
     large_tune_settings, medium_tune_settings, small_tune_settings, tune_settings_for_path,
     Settings, USAGE_ERROR_CODE,
 };
 use ultra_repeats::mask::output_masked_fasta;
 use ultra_repeats::ultra::Ultra;
-use ultra_repeats::writers::{fmt_f, fmt_g, guard_closed_stdout, on_write_error, StdoutChecked};
+use ultra_repeats::writers::{fmt_f, fmt_g, note_closed_stdout, on_write_error, StdoutChecked};
 
 /// `println!` that ends the program quietly on a closed pipe (and reports
 /// other write errors) instead of panicking; see `writers::on_write_error`.
@@ -24,7 +25,33 @@ macro_rules! say {
 /// dropped, so its buffered output is not written after the error.
 fn run(ultra: &mut Ultra) {
     if let Err(e) = ultra.analyze_file().and_then(|()| ultra.output_repeats(true)) {
+        // (an error reading the input)
+        if let Some(u) = e.get_ref().and_then(|r| r.downcast_ref::<UltraError>()) {
+            fail(u.clone(), 255);
+        }
         on_write_error(&e);
+    }
+}
+
+/// Ends the program with an error from the library (C++ `main` catching an
+/// `UltraError`), as `code`.
+fn fail(e: UltraError, code: i32) -> ! {
+    let _ = io::stdout().flush();
+    eprintln!("{e}");
+    std::process::exit(code)
+}
+
+/// `Ultra::new`, or the error and exit status 255 (as for the files it
+/// cannot open).
+fn new_ultra(settings: &Settings) -> Ultra {
+    Ultra::new(settings).unwrap_or_else(|e| fail(e, 255))
+}
+
+/// `Settings::assign_settings`, or the error and the status of a usage
+/// error.
+fn assign(settings: &mut Settings) {
+    if let Err(e) = settings.assign_settings() {
+        fail(e, USAGE_ERROR_CODE);
     }
 }
 
@@ -37,7 +64,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
         exit(USAGE_ERROR_CODE);
     }
 
-    settings.assign_settings();
+    assign(&mut settings);
     // Before anything is printed or written (the check does not open a pipe,
     // which could upset its writer)
     if !settings.show_memory && !settings.in_file.is_empty() && !input_readable(&settings.in_file) {
@@ -106,7 +133,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             if !search_setting.parse_multi_input(argv, arg_string) {
                 exit(USAGE_ERROR_CODE);
             }
-            search_setting.assign_settings();
+            assign(&mut search_setting);
             // The search runs write nothing, so they must not open (and so
             // empty) the -o file, as the C++ did.
             search_setting.out_file.clear();
@@ -126,7 +153,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             search_setting.bpaf_out = false;
 
             // We first get the normal coverage
-            let mut ultra = Ultra::new(&search_setting);
+            let mut ultra = new_ultra(&search_setting);
             run(&mut ultra);
             seq_length = reader_total_seq_length(&ultra);
             let cvg_tmp = ultra.coverage();
@@ -135,7 +162,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             drop(ultra);
 
             // Next we get our shuffled coverage
-            let mut ultra = Ultra::new(&search_setting);
+            let mut ultra = new_ultra(&search_setting);
             ultra.shuffle_sequence = true;
             run(&mut ultra);
             let cvg_tmp = ultra.coverage();
@@ -184,7 +211,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             if !settings.parse_multi_input(argv, &param_strings[best]) {
                 exit(USAGE_ERROR_CODE);
             }
-            settings.assign_settings();
+            assign(&mut settings);
         } else {
             say!(
                 "No parameters found within FDR limit ({}).",
@@ -199,7 +226,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
     }
 
     // Perform the actual run
-    let mut ultra = Ultra::new(&settings);
+    let mut ultra = new_ultra(&settings);
     run(&mut ultra);
     let true_coverage: u64 = ultra.coverage();
     if let Some(f) = mask_out.take() {
@@ -234,7 +261,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
         settings.bed_out = false;
         settings.bpaf_out = false;
         settings.out_file = String::new();
-        let mut ultra = Ultra::new(&settings);
+        let mut ultra = new_ultra(&settings);
         ultra.shuffle_sequence = true;
         run(&mut ultra);
         let shuff_coverage = ultra.coverage();
@@ -334,8 +361,24 @@ fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// Notes a closed stdout before Rust's runtime opens /dev/null on it (see
+/// `note_closed_stdout`): the runtime does that from `main`, and these
+/// constructors run before it.
+extern "C" fn note_stdout_at_startup() {
+    note_closed_stdout();
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+#[used]
+#[link_section = ".init_array"]
+static NOTE_STDOUT: extern "C" fn() = note_stdout_at_startup;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[used]
+#[link_section = "__DATA,__mod_init_func"]
+static NOTE_STDOUT: extern "C" fn() = note_stdout_at_startup;
+
 fn main() {
-    guard_closed_stdout();
     // Arguments that are not UTF-8 (possible in Linux file names) used to be
     // converted with replacement characters, so the input could not be
     // found, or output went to a file with another name.
