@@ -93,3 +93,91 @@ fn library_matches_command() {
     let b: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(a, b, "library and command disagree");
 }
+
+/// The cutoffs are `ultra`'s, and apply to ULTRA's calls and FasTAN's alike.
+#[test]
+fn cutoffs_apply_to_both_sources() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hybrid_cutoffs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut st = 0x0bad_cafe_1234_5678u64;
+    let mut seq = bases(&mut st, 2000);
+    seq.extend(b"CAG".repeat(40)); // period 3, 120 bp, 40 units: ULTRA's
+    seq.extend(bases(&mut st, 2000));
+    let unit = bases(&mut st, 150);
+    for _ in 0..8 {
+        seq.extend(&unit); // period 150, 1200 bp, 8 units: FasTAN's
+    }
+    seq.extend(bases(&mut st, 2000));
+    let fa = dir.join("in.fa");
+    fs::write(&fa, [b">s1\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+    let run = |cutoffs: ultrafast::Cutoffs| {
+        let opt = ultrafast::HybridOptions { threads: 2, cutoffs, ..Default::default() };
+        let r = ultrafast::hybrid(fa.to_str().unwrap(), &opt).unwrap().repeats;
+        (r.iter().any(|x| x.period == 3 && x.length >= 100), r.iter().any(|x| x.period == 150))
+    };
+    let d = ultrafast::Cutoffs::default();
+    assert_eq!((d.min_score, d.min_length, d.min_units), (0.0, 10, 2), "ultra's defaults, but a score of 0");
+    assert_eq!(run(d), (true, true));
+    // units: the long array has 8, the short one 40
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 8, ..d }), (true, true));
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 9, ..d }), (true, false));
+    assert_eq!(run(ultrafast::Cutoffs { min_units: 41, ..d }), (false, false));
+    // length
+    assert_eq!(run(ultrafast::Cutoffs { min_length: 500, ..d }), (false, true));
+    assert_eq!(run(ultrafast::Cutoffs { min_length: 5000, ..d }), (false, false));
+    // score: above both
+    assert_eq!(run(ultrafast::Cutoffs { min_score: 1e6, ..d }), (false, false));
+}
+
+/// With FasTAN preferred, a FasTAN call suppresses the ULTRA calls it covers. One
+/// that scores below the cutoff is not reported, so it must not suppress them.
+#[test]
+fn a_fastan_call_below_the_score_cutoff_suppresses_nothing() {
+    let mut st = 0x1234_5678_9abc_def1u64;
+    let mut seq = bases(&mut st, 100);
+    seq.extend(b"CAG".repeat(40)); // 100..220
+    seq.extend(bases(&mut st, 380));
+    let recs = [ultrafast::Record { name: "s1".into(), seq: seq.clone() }];
+    // a call over unrelated sequence, which scores far below 0, around ULTRA's call
+    let weak = ultrafast::Call {
+        seq: 0,
+        start: 0,
+        end: 600,
+        period: 30,
+        diffs: 0,
+        unit: seq[..30].to_vec(),
+        cons: None,
+        parts: Vec::new(),
+    };
+    let ultra = ultrafast::UltraRecord {
+        sequence_name: "s1".into(),
+        start: 100,
+        length: 120,
+        period: 3,
+        score: 150.0,
+        consensus: "CAG".into(),
+        position_score_deltas: Vec::new(),
+        matrix: None,
+        sub_repeats: Vec::new(),
+        scored_alignment: None,
+    };
+    let run = |min_score: f64| {
+        let merge = ultrafast::Merge {
+            filler_min: f64::NEG_INFINITY,
+            keep_filler_deltas: true,
+            prefer_filler: false,
+            filler_cap: Some(50),
+            filler_cons: None,
+            filler_split: None,
+            filler_join: false,
+            cutoffs: ultrafast::Cutoffs { min_score, ..Default::default() },
+        };
+        let m = ultrafast::to_ultra_json(&recs, &[weak.clone()], &[ultra.clone()], &merge, &ultrafast::DeltaModel::Ultra, 1 << 28).unwrap();
+        m.records.iter().map(|r| (r.start, r.length, r.period)).collect::<Vec<_>>()
+    };
+    // below the cutoff: ULTRA's call is reported and the FasTAN call is not
+    assert_eq!(run(0.0), [(100, 120, 3)]);
+    // no cutoff: the FasTAN call is reported and suppresses ULTRA's
+    assert_eq!(run(f64::NEG_INFINITY), [(0, 600, 30)]);
+}
