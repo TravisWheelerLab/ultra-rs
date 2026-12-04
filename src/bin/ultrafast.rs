@@ -93,7 +93,7 @@ struct Args {
     /// (under --delta-model) and can score below 0. The default, 0, holds them to the
     /// floor ULTRA's own calls already meet. ultra's own default is -100, which means NO
     /// CUTOFF: `-s -100` reports FasTAN's calls whatever they score
-    #[arg(short = 's', long, default_value_t = 0.0, allow_negative_numbers = true, help_heading = "Filter")]
+    #[arg(short = 's', long, default_value_t = 0.0, allow_hyphen_values = true, help_heading = "Filter")]
     score: f64,
     /// Minimum reportable length, as `ultra --min_length`
     #[arg(long, alias = "min_length", default_value_t = 10, help_heading = "Filter")]

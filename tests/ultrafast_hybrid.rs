@@ -129,3 +129,55 @@ fn cutoffs_apply_to_both_sources() {
     // score: above both
     assert_eq!(run(ultrafast::Cutoffs { min_score: 1e6, ..d }), (false, false));
 }
+
+/// With FasTAN preferred, a FasTAN call suppresses the ULTRA calls it covers. One
+/// that scores below the cutoff is not reported, so it must not suppress them.
+#[test]
+fn a_fastan_call_below_the_score_cutoff_suppresses_nothing() {
+    let mut st = 0x1234_5678_9abc_def1u64;
+    let mut seq = bases(&mut st, 100);
+    seq.extend(b"CAG".repeat(40)); // 100..220
+    seq.extend(bases(&mut st, 380));
+    let recs = [ultrafast::Record { name: "s1".into(), seq: seq.clone() }];
+    // a call over unrelated sequence, which scores far below 0, around ULTRA's call
+    let weak = ultrafast::Call {
+        seq: 0,
+        start: 0,
+        end: 600,
+        period: 30,
+        diffs: 0,
+        unit: seq[..30].to_vec(),
+        cons: None,
+        parts: Vec::new(),
+    };
+    let ultra = ultrafast::UltraRecord {
+        sequence_name: "s1".into(),
+        start: 100,
+        length: 120,
+        period: 3,
+        score: 150.0,
+        consensus: "CAG".into(),
+        position_score_deltas: Vec::new(),
+        matrix: None,
+        sub_repeats: Vec::new(),
+        scored_alignment: None,
+    };
+    let run = |min_score: f64| {
+        let merge = ultrafast::Merge {
+            filler_min: f64::NEG_INFINITY,
+            keep_filler_deltas: true,
+            prefer_filler: false,
+            filler_cap: Some(50),
+            filler_cons: None,
+            filler_split: None,
+            filler_join: false,
+            cutoffs: ultrafast::Cutoffs { min_score, ..Default::default() },
+        };
+        let m = ultrafast::to_ultra_json(&recs, &[weak.clone()], &[ultra.clone()], &merge, &ultrafast::DeltaModel::Ultra, 1 << 28).unwrap();
+        m.records.iter().map(|r| (r.start, r.length, r.period)).collect::<Vec<_>>()
+    };
+    // below the cutoff: ULTRA's call is reported and the FasTAN call is not
+    assert_eq!(run(0.0), [(100, 120, 3)]);
+    // no cutoff: the FasTAN call is reported and suppresses ULTRA's
+    assert_eq!(run(f64::NEG_INFINITY), [(0, 600, 30)]);
+}

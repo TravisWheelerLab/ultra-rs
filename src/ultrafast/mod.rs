@@ -325,7 +325,7 @@ pub fn run_ultra_with(input: &str, period: usize, threads: usize, cut: &Cutoffs)
     // the process.
     let argv: Vec<String> = [
         "ultra", "-p", &period.to_string(), "-t", &threads.to_string(), "--json", "--show_delta", "--hs",
-        "-s", &cut.min_score.to_string(), "--min_length", &cut.min_length.to_string(), "--min_unit", &cut.min_units.to_string(),
+        "--min_length", &cut.min_length.to_string(), "--min_unit", &cut.min_units.to_string(),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -337,6 +337,8 @@ pub fn run_ultra_with(input: &str, period: usize, threads: usize, cut: &Cutoffs)
     if s.try_parse_input(&argv, &mut err) != Ok(true) {
         anyhow::bail!("ULTRA rejected its settings ({}): {}", argv.join(" "), err.trim_end());
     }
+    // set here because ULTRA's command line takes no infinite score ("-s -inf")
+    s.min_score = cut.min_score as f32;
     s.assign_settings();
     let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     {
@@ -931,10 +933,27 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             (true, beaten, reuse)
         })
         .collect();
-    // with FasTAN preferred, all FasTAN calls together suppress filler calls
+    // With FasTAN preferred, all FasTAN calls together suppress filler calls. A call that
+    // scores below the cutoff is not reported, so it is scored here and left out before it
+    // can suppress a filler call. The deltas are kept for the final scoring below when
+    // they are the same there (ULTRA's model).
+    type Prescored = (bool, Option<(Vec<f64>, Vec<deltas::Op>)>);
+    let prescored: Vec<Prescored> = if prefer_filler {
+        calls.iter().map(|_| (true, None)).collect()
+    } else {
+        calls
+            .par_iter()
+            .with_max_len(1)
+            .map(|c| -> anyhow::Result<Prescored> {
+                let (d, _, ops) = score_region_path(&recs[c.seq].seq, gcs[c.seq], c.start, c.end, &c.unit, model, max_cells)?;
+                let pass = d.iter().sum::<f64>() >= cutoffs.min_score;
+                Ok((pass, (pass && matches!(model, DeltaModel::Ultra)).then_some((d, ops))))
+            })
+            .collect::<anyhow::Result<_>>()?
+    };
     let mut ivs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); recs.len()];
     if !prefer_filler {
-        for c in calls {
+        for c in calls.iter().zip(&prescored).filter(|x| x.1 .0).map(|x| x.0) {
             ivs[c.seq].push((c.start, c.end));
         }
     }
@@ -951,7 +970,8 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
     let kept: Vec<bool> = calls
         .iter()
         .zip(&verdicts)
-        .map(|(c, v)| !prefer_filler || v.0 || covered(c.start, c.end, &fivs[c.seq]) <= 0.5)
+        .zip(&prescored)
+        .map(|((c, v), p)| if prefer_filler { v.0 || covered(c.start, c.end, &fivs[c.seq]) <= 0.5 } else { p.0 })
         .collect();
     let mut beaten = vec![false; fl.len()];
     for v in &verdicts {
@@ -971,7 +991,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             uncovered_pieces(c.end - c.start, &c.parts, |a, b| covered(c.start + a, c.start + b, &fivs[c.seq]) > 0.5)
         };
         match pieces {
-            None => jobs.push((c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref())),
+            None => jobs.push((c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref().or(prescored[i].1.as_ref()))),
             Some(pieces) => {
                 for (a, b, unit, parts) in pieces {
                     let period = unit.len();
