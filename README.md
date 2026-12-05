@@ -174,6 +174,7 @@ ULTRA now reads each sequence as one continuous stream instead of overlapping wi
 - `--win_size`, `--overlap`, `--windows` and `--show_wid` were removed, and `-r`/`--read_all` is ignored.
 - `--matrix_buffer` sets how many sequence positions of the model's matrix each thread keeps in memory. To see the memory a run needs without running it, add `--mem` to the command.
 - Output is the same for any `-t` and any `--matrix_buffer`, unless `--stream_stats` reports forced commits. These happen only inside repeats so long that the alignments kept for them outgrow their memory; none of our tests, including 3 Mb homopolymers, had any. Scores are exact integers in units of 1/1024 bit, so no sum depends on the order it was taken in.
+- `-p` now has a largest value, because scores are 32-bit integers: 45991 with the other settings at their defaults, and lower for some probabilities (37013 with `-m 0.9`). A larger `-p` ends with a message that gives the largest period the settings support.
 - `--version` prints the version, and `--pval_loc` and `--pval_scale` take their value as the next argument.
 
 </details>

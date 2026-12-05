@@ -72,7 +72,7 @@ Parameter Tuning:
 
 
 Model:
-  -p,--period UINT [100]      Maximum detectable repeat period
+  -p,--period UINT [100]      Maximum detectable repeat period (at most 45991 with the other settings at their defaults)
   -i,--inserts UINT [10]      Maximum number of insertion states
   -d,--deletes UINT [10]      Maximum number of deletion states
 

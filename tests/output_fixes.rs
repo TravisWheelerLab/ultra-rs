@@ -402,3 +402,19 @@ fn a_closed_stdout_is_a_write_error() {
         assert_eq!(null.status.code(), Some(0), "{redirect}: {}", String::from_utf8_lossy(&null.stderr));
     }
 }
+
+/// A `-p` too large for the 32-bit scores is refused with the largest period
+/// the settings support, and that period itself is accepted.
+#[test]
+fn too_large_a_period_names_the_largest_supported() {
+    let mem = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ultra")).arg("--mem").args(args).output().unwrap();
+    for extra in [&[][..], &["-m", "0.9"][..]] {
+        let out = mem(&[&["-p", "100000"][..], extra].concat());
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        let start = "Error: -p 100000 is too large for these settings: the largest period they support is ";
+        let largest: u64 = err.trim().strip_prefix(start).unwrap_or_else(|| panic!("{err}")).parse().unwrap();
+        assert!(mem(&[&["-p", &largest.to_string()][..], extra].concat()).status.success(), "-p {largest}");
+        assert_eq!(mem(&[&["-p", &(largest + 1).to_string()][..], extra].concat()).status.code(), Some(2), "-p {}", largest + 1);
+    }
+}

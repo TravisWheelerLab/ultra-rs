@@ -113,7 +113,7 @@ Parameter Tuning:
 
 
 Model:
-  -p,--period UINT [100]      Maximum detectable repeat period
+  -p,--period UINT [100]      Maximum detectable repeat period (at most 45991 with the other settings at their defaults)
   -i,--inserts UINT [10]      Maximum number of insertion states
   -d,--deletes UINT [10]      Maximum number of deletion states
 
@@ -1578,6 +1578,35 @@ impl Settings {
         }
     }
 
+    /// The largest `-p` these settings can run with, or `None` when not even
+    /// `-p 1` can. A longer period needs a longer matrix buffer
+    /// ([`stream_min_buffer`](Self::stream_min_buffer)) and leaves a shorter
+    /// one whose scores stay in range
+    /// ([`max_matrix_buffer`](Self::max_matrix_buffer)), so the periods that
+    /// fit are those up to some largest one. Meant for a `max_period` that
+    /// does not fit: the search looks below it.
+    pub fn largest_period(&self) -> Option<u64> {
+        let fits = |period: u64| {
+            let mut s = self.clone();
+            s.max_period = period;
+            s.stream_min_buffer().min(i64::MAX as u64) as i64 <= s.max_matrix_buffer()
+        };
+        if !fits(1) {
+            return None;
+        }
+        // fits(low) holds and fits(high) does not
+        let (mut low, mut high) = (1, self.max_period.max(2));
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Some(low)
+    }
+
     /// Sets `model`'s probabilities from these settings and computes its
     /// scores.
     pub fn configure_model(&self, model: &mut UModel) {
@@ -1817,10 +1846,16 @@ impl Settings {
         let most = self.max_matrix_buffer();
         if self.matrix_buffer > most {
             if most < need.min(i64::MAX as u64) as i64 {
-                return Err(UltraError::new(format!(
-                    "Error: -p {} needs a matrix buffer of at least {} columns, more than the {} these settings allow",
-                    self.max_period, need, most
-                )));
+                return Err(UltraError::new(match self.largest_period() {
+                    Some(largest) => format!(
+                        "Error: -p {} is too large for these settings: the largest period they support is {}",
+                        self.max_period, largest
+                    ),
+                    None => format!(
+                        "Error: these -p, -i and -d need a matrix buffer of at least {} columns, more than the scores support with these probabilities",
+                        need
+                    ),
+                }));
             }
             return Err(UltraError::new(format!(
                 "Error: --matrix_buffer {} is more than the {} columns these settings allow",
