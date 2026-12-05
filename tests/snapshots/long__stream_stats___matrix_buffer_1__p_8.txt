@@ -1,0 +1,91 @@
+command: ultra in.fa --stream_stats --matrix_buffer 1 -p 8
+status: 0
+==== stdout ====
+{"Version": "@VERSION@", 
+"Parameters": {
+"args": "ultra in.fa --stream_stats --matrix_buffer 1 -p 8",
+"in_file": "in.fa",
+"out_file": "",
+"pval": false,
+"p_value_loc": 4.272949,
+"p_value_scale": 1.891360,
+"p_value_freq": 0.000330,
+"ultra_out": true,
+"json_out": false,
+"bed_out": false,
+"max_consensus_period": 1000000,
+"show_seq": false,
+"show_deltas": false,
+"show_trace": false,
+"show_logo_nums": false,
+"suppress_out": false,
+"produce_mask": false,
+"mask_file": "",
+"mask_with_n": false,
+"threads": 1,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 336,
+"stream_stats": true,
+"min_score": -100.000000,
+"min_length": 10,
+"min_units": 2,
+"max_period": 8,
+"max_insert": 10,
+"max_delete": 10,
+"a_freq": 0.250000,
+"c_freq": 0.250000,
+"g_freq": 0.250000,
+"t_freq": 0.250000,
+"match_probability": 0.700000,
+"period_decay": 0.850000,
+"transition_nr": 0.010000,
+"transition_rn": 0.050000,
+"transition_ri": 0.020000,
+"transition_rd": 0.020000,
+"transition_ii": 0.020000,
+"transition_dd": 0.020000,
+"no_split": false,
+"max_split": 10,
+"split_threshold": 3.500000,
+"split_depth": 5,
+"min_split_window": 15
+}}
+SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
+seq0	3202	3235	1	6.848633	C	2	0,15	T,*
+seq0	5084	5163	3	75.858398	ACG	1	0	ACG
+seq0	6831	6852	1	13.114258	A	1	0	A
+seq0	8380	8437	8	17.531250	ATCCGTTT	1	0	ATCCGTTT
+seq0	12288	12324	6	14.208008	AATCAC	1	0	AATCAC
+seq0	15012	15147	5	127.373047	ACATC	1	0	ACATC
+seq0	17707	17808	8	38.290039	AACTACGG	2	0,61	***G*A*C,**ACGGTA
+seq0	17815	17906	3	85.196289	CCT	1	0	CCT
+seq0	18954	19068	6	119.584961	ATGCTG	1	0	ATGCTG
+seq0	21442	21607	8	49.693359	ATGGTTCT	3	0,83,125	****GGTT,***ATGGT,*CTATG*T
+seq0	23916	23978	5	60.870117	AAATG	1	0	AAATG
+seq0	25629	25691	2	60.006836	CT	2	0,35	CT,AA
+seq0	27433	27526	7	93.924805	AAGATCG	1	0	AAGATCG
+seq0	29317	29461	8	36.515625	ATATATTT	2	0,66	***A*ATT,***A***T
+seq0	31419	31635	7	214.084961	ATGGGGT	1	0	ATGGGGT
+seq0	33856	34054	6	202.391602	AAGCGT	1	0	AAGCGT
+seq0	35712	35839	4	109.414062	ATGT	1	0	ATGT
+seq0	35837	35892	5	49.857422	CGTGG	1	0	CGTGG
+seq0	39206	39242	2	23.351562	GG	2	0,21	GG,CG
+seq0	41554	41752	6	232.506836	CTTTTT	1	0	CTTTTT
+----------------------------
+Annotation Coverage: 0.0484 (2021 / 41752)
+==== stderr ====
+Warning: --matrix_buffer 1 raised to 336, the smallest these -p, -i and -d allow
+----------------------------
+Model: periods up to 8, 65 states
+Threads: 1
+Matrix buffer: 336 columns (set with --matrix_buffer)
+Matrix per thread: 37 KB (112 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 38 KB to 256.0 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+stream: no forced commits: results do not depend on --matrix_buffer or --threads
+stream diagnostics: 155 commits, 0 commits keeping several paths (0 cut inside indels), 5 repeats still open at a commit

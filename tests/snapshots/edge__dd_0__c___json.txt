@@ -1,22 +1,10 @@
 command: ultra in.fa --dd 0 -c --json
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 21246340
-Threads: 1
-Sequence window queue length: 1024
-Total size: 0.17 GB (187590160 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa --dd 0 -c --json",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: 0.17 GB (187590160 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -68,7 +56,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 0,
 "Length": 306,
 "Period": 51,
-"Score": 342.738770,
+"Score": 342.800781,
 "Copies": 6,
 "Substitutions": 0,
 "Insertions": 0,
@@ -79,7 +67,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 12,
 "Length": 32,
 "Period": 3,
-"Score": 30.019938,
+"Score": 30.026367,
 "Copies": 10,
 "Substitutions": 0,
 "Insertions": 0,
@@ -90,7 +78,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 0,
 "Length": 49,
 "Period": 7,
-"Score": 46.623821,
+"Score": 46.633789,
 "Copies": 7,
 "Substitutions": 0,
 "Insertions": 0,
@@ -101,7 +89,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 49,
 "Length": 48,
 "Period": 6,
-"Score": 55.323971,
+"Score": 55.333984,
 "Copies": 8,
 "Substitutions": 0,
 "Insertions": 0,
@@ -112,7 +100,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 0,
 "Length": 58,
 "Period": 2,
-"Score": 68.600380,
+"Score": 68.613281,
 "Copies": 29,
 "Substitutions": 2,
 "Insertions": 0,
@@ -127,7 +115,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 0,
 "Length": 59,
 "Period": 1,
-"Score": 74.106461,
+"Score": 74.120117,
 "Copies": 59,
 "Substitutions": 1,
 "Insertions": 0,
@@ -142,7 +130,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 15,
 "Length": 24,
 "Period": 4,
-"Score": 5.757770,
+"Score": 5.762695,
 "Copies": 6,
 "Substitutions": 8,
 "Insertions": 0,
@@ -153,7 +141,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 39,
 "Length": 55,
 "Period": 3,
-"Score": 41.744789,
+"Score": 41.757812,
 "Copies": 18,
 "Substitutions": 6,
 "Insertions": 0,
@@ -164,7 +152,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 93,
 "Length": 56,
 "Period": 2,
-"Score": 61.118362,
+"Score": 61.131836,
 "Copies": 28,
 "Substitutions": 4,
 "Insertions": 0,
@@ -175,7 +163,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 2000,
 "Length": 601,
 "Period": 5,
-"Score": 794.641174,
+"Score": 794.786133,
 "Copies": 120,
 "Substitutions": 0,
 "Insertions": 0,
@@ -186,7 +174,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 5000,
 "Length": 900,
 "Period": 3,
-"Score": 1201.269043,
+"Score": 1201.487305,
 "Copies": 300,
 "Substitutions": 0,
 "Insertions": 0,
@@ -197,7 +185,7 @@ Total size: 0.17 GB (187590160 bytes)
 "Start": 0,
 "Length": 54,
 "Period": 6,
-"Score": 63.420166,
+"Score": 63.431641,
 "Copies": 9,
 "Substitutions": 0,
 "Insertions": 0,
@@ -206,3 +194,14 @@ Total size: 0.17 GB (187590160 bytes)
 }----------------------------
 Annotation Coverage: 0.2271 (2209 / 9726)
 ==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

@@ -1,22 +1,10 @@
 command: ultra in.fa -p 6 -i 6 -d 6
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 6
-Number of model states: 26
-Total sequence window size: 60012
-DP matrix cells: 1440340
-Threads: 1
-Sequence window queue length: 1024
-Total size: (67213648 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa -p 6 -i 6 -d 6",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: (67213648 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 60000,
-"overlap": 6,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -64,21 +52,32 @@ Total size: (67213648 bytes)
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-crlf	12	44	3	30.577555	AGC	1	0	AGC
-crlf	63	95	3	30.577553	AGC	1	0	AGC
-crlf	114	146	3	30.577560	AGC	1	0	AGC
-crlf	165	197	3	30.577560	AGC	1	0	AGC
-crlf	216	248	3	30.577560	AGC	1	0	AGC
-crlf	267	299	3	30.577545	AGC	1	0	AGC
-blank	3	97	6	60.677437	AGGGTT	2	0,42	**TACA,AGGGTT
-dup	0	58	2	68.600380	AT	2	0,34	AT,CG
-dup	0	59	1	74.106461	A	2	0,36	A,C
-iupac	15	39	4	6.315388	ACGT	1	0	ACGT
-iupac	39	94	3	42.302406	AGC	1	0	AGC
-iupac	93	149	2	61.118359	GT	1	0	GT
-one	2000	2601	5	795.198792	AAGGC	1	0	AAGGC
-one	5000	5900	3	1201.826660	CTT	1	0	CTT
-no	0	54	6	63.420166	CCGGGG	1	0	CCGGGG
+crlf	12	44	3	30.583984	AGC	1	0	AGC
+crlf	63	95	3	30.583984	AGC	1	0	AGC
+crlf	114	146	3	30.583984	AGC	1	0	AGC
+crlf	165	197	3	30.583984	AGC	1	0	AGC
+crlf	216	248	3	30.583984	AGC	1	0	AGC
+crlf	267	299	3	30.583984	AGC	1	0	AGC
+blank	3	97	6	60.696289	AGGGTT	2	0,42	**TACA,AGGGTT
+dup	0	58	2	68.613281	AT	2	0,34	AT,CG
+dup	0	59	1	74.120117	A	2	0,36	A,C
+iupac	15	39	4	6.320312	ACGT	1	0	ACGT
+iupac	39	94	3	42.315430	AGC	1	0	AGC
+iupac	93	149	2	61.131836	GT	1	0	GT
+one	2000	2601	5	795.343750	AAGGC	1	0	AAGGC
+one	5000	5900	3	1202.044922	CTT	1	0	CTT
+no	0	54	6	63.431641	CCGGGG	1	0	CCGGGG
 ----------------------------
 Annotation Coverage: 0.2151 (2092 / 9726)
 ==== stderr ====
+----------------------------
+Model: periods up to 6, 37 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.8 MB (96 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.9 MB to 257.9 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

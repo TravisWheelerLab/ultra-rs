@@ -174,11 +174,6 @@ impl RepeatFileWriter for JSONFileWriter {
             Self::output_json_key_value(out, "Consensus", b".", true)?;
         }
 
-        // --show_wid: the C++ accepts it and prints nothing.
-        if settings.show_wid {
-            kv(out, "WindowID", repeat.read_id.to_string())?;
-        }
-
         if settings.show_seq {
             Self::output_json_key_value(out, "Sequence", &repeat.sequence, true)?;
         }
@@ -267,11 +262,10 @@ mod tests {
         );
     }
 
-    /// --show_wid prints the window (read) id; --max_consensus hides the
-    /// consensus as in TSV and BED: "." above it, nothing below 0. The C++
-    /// does neither.
+    /// --max_consensus hides the consensus as in TSV and BED: "." above it,
+    /// nothing below 0. The C++ does not.
     #[test]
-    fn window_id_and_hidden_consensus() {
+    fn hidden_consensus() {
         let mut r = region();
         r.read_id = 7;
         r.splits = Some(vec![2]);
@@ -283,8 +277,7 @@ mod tests {
         };
         let mut s = Settings::default();
         s.json_out = true;
-        s.show_wid = true;
-        assert!(text(&s).contains("\"WindowID\": 7"), "{}", text(&s));
+        assert!(text(&s).contains("\"CA\""), "{}", text(&s));
         s.max_consensus_period = 1;
         let t = text(&s);
         assert!(t.contains("\"Consensus\": \".\",") && !t.contains("\"CA\"") && !t.contains("\"TA\""), "{t}");

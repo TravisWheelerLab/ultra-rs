@@ -1,22 +1,10 @@
 command: ultra in.fa -p 6 -i 6 -d 6
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 6
-Number of model states: 26
-Total sequence window size: 60012
-DP matrix cells: 1440340
-Threads: 1
-Sequence window queue length: 1024
-Total size: (67213648 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa -p 6 -i 6 -d 6",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: (67213648 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 60000,
-"overlap": 6,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -64,16 +52,27 @@ Total size: (67213648 bytes)
 "min_split_window": 15
 }}
 SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
-80_AT	844	873	4	5.294146	ATTC	1	0	ATTC
-80_AT	898	930	4	8.192389	ATAT	1	0	ATAT
-80_AT	1023	1067	6	8.330189	AAAATT	1	0	AAAATT
-80_AT	2248	2291	2	7.807850	AT	1	0	AT
-80_AT	3070	3100	1	5.780266	T	1	0	T
-80_AT	4366	4535	5	161.846100	AAAGC	2	0,38	*TAAA,AAAGC
-80_AT	4557	4590	3	6.660706	AAT	1	0	AAT
-80_AT	4638	4669	4	5.185501	ATAT	1	0	ATAT
-80_AT	4938	4999	6	6.214493	AAAAAT	2	0,31	**ATAA,**C*AA
-80_AT	8410	9135	6	203.175934	AAAAAA	8	0,143,176,367,400,591,624,687	**AAAA,****AA,*AAAAA,****AA,*AAAAA,****AA,*AAAAA,**CAAA
+80_AT	844	873	4	5.297852	ATTC	1	0	ATTC
+80_AT	898	930	4	8.197266	ATAT	1	0	ATAT
+80_AT	1023	1067	6	8.335938	AAAATT	1	0	AAAATT
+80_AT	2248	2291	2	7.814453	AT	1	0	AT
+80_AT	3070	3100	1	5.784180	T	1	0	T
+80_AT	4366	4535	5	161.882812	AAAGC	2	0,38	*TAAA,AAAGC
+80_AT	4557	4590	3	6.665039	AAT	1	0	AAT
+80_AT	4638	4669	4	5.189453	ATAT	1	0	ATAT
+80_AT	4938	4999	6	6.225586	AAAAAT	2	0,31	**ATAA,**C*AA
+80_AT	8410	9135	6	203.440430	AAAAAA	8	0,143,176,367,400,591,624,687	**AAAA,****AA,*AAAAA,****AA,*AAAAA,****AA,*AAAAA,**CAAA
 ----------------------------
 Annotation Coverage: 0.1223 (1197 / 9791)
 ==== stderr ====
+----------------------------
+Model: periods up to 6, 37 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.8 MB (96 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.9 MB to 257.9 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

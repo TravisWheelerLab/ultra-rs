@@ -1,0 +1,16 @@
+command: ultra in.fa --mem --matrix_buffer 50000 -t 3
+status: 0
+==== stdout ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 50000 columns (set with --matrix_buffer)
+Matrix per thread: 40.5 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 40.5 MB to 296.5 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== stderr ====
+Warning: -t 3 lowered to 1: from the sequence lengths, more threads are predicted to make this run less than 1% faster. Use --force_threads to keep 3.

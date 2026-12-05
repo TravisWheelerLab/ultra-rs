@@ -1,0 +1,5 @@
+command: ultra in.fa --show_wid --json
+status: 2
+==== stdout ====
+==== stderr ====
+--show_wid was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --show_wid from the command line.

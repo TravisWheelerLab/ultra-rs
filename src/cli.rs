@@ -10,6 +10,13 @@
 
 use std::io::Write;
 
+use crate::error::UltraError;
+use crate::umodel::UModel;
+
+use crate::sequence_stream::{
+    stream_cold_start, stream_keep_columns, stream_min_buffer, stream_segment_budget,
+};
+
 /// The version this program reports in `--help` and in JSON output. It is
 /// the version of the crate, set in `Cargo.toml`.
 pub const ULTRA_VERSION_STRING: &str = env!("CARGO_PKG_VERSION");
@@ -50,10 +57,7 @@ Positionals:
 
 Options:
   -h,--help                   Print this help message and exit
-
-
-Input:
-  -r,--read_all               Read entire input file into memory (disables streaming input)
+  --version                   Display program version information and exit
 
 
 Output:
@@ -61,8 +65,8 @@ Output:
   --disable_streaming_out     Disables streaming output; no output will be created until all analysis has been completed
   -c,--show_counts            Output #copies, #substitutions, #insertions, #deletions
   --pval                      Add p-values to TSV and JSON output
-  --pval_loc                  The exponential location used for converting scores to p-values.
-  --pval_scale                The exponential scale used for converting scores to p-values
+  --pval_loc FLOAT            The exponential location used for converting scores to p-values.
+  --pval_scale FLOAT          The exponential scale used for converting scores to p-values
   --tsv                       Use TSV output format
   --json                      Use JSON output format
   --bed                       Use BED output format
@@ -72,7 +76,6 @@ Output:
   --show_seq                  Output repetitive region
   --show_delta                Show positional score deltas in JSON output
   --show_trace                Show Viterbi trace in JSON output
-  --show_wid                  Show sequence window IDs in JSON output
   --show_logo                 Show logo numbers in JSON output
   --hs,--hide_settings        Do not output settings
   --suppress                  Do not output BED or JSON annotation
@@ -86,11 +89,11 @@ Masking:
 
 
 System:
-  -t,--threads INT [1]        Number of threads to use
-  --win_size INT              Manually set sequence window size
-  --overlap INT               Manually set sequence window overlap size
-  --windows INT [1024]        Number of sequence windows to store at once
-  --mem                       Display memory requirements for current settings and exit
+  -t,--threads INT [1]        Number of threads to use. Each sequence is cut into windows that the threads analyze in parallel and join where their paths meet (see --stream_stats). Lowered when fewer threads are predicted to be as fast for the input; see --force_threads
+  --force_threads             Use all --threads even when fewer would be as fast for this input (by default the count is lowered to the fewest within 1% of the speed of all of them)
+  --matrix_buffer INT         Columns of the model matrix (sequence positions) each thread keeps in memory while the best path is still unsettled; inside repeats longer than that, ULTRA commits to the best path so far (a forced commit). A memory setting, not the length of the windows threads split a sequence into. Default: 2 x the smallest buffer the model allows (it grows with -p, -i and -d), at least 20000 columns, and at most what the range of the scores allows with these settings (--mem shows the value and the memory). Memory grows with it, speed does not. It can change results only at forced commits (see --stream_stats)
+  --stream_stats              Print diagnostics to stderr: forced commits (where --matrix_buffer may change results) and, with threads, the length of the windows and how their boundaries were joined
+  --mem                       Print the estimated memory use of these settings and exit (give the input file too, so that --threads is planned as in the real run). Every run prints the same estimate to stderr
 
 
 Filter:
@@ -110,7 +113,7 @@ Parameter Tuning:
 
 
 Model:
-  -p,--period UINT [100]      Maximum detectable repeat period
+  -p,--period UINT [100]      Maximum detectable repeat period (at most 45991 with the other settings at their defaults)
   -i,--inserts UINT [10]      Maximum number of insertion states
   -d,--deletes UINT [10]      Maximum number of deletion states
 
@@ -142,6 +145,79 @@ Supported by: NIH NIGMS P20GM103546 and NIH NHGRI U24HG010136
 
 "####;
 
+/// The default `--matrix_buffer` (the matrix columns a `SequenceStream`
+/// keeps): `STREAM_DEFAULT_BUFFER_MINIMUMS` times the smallest buffer `-p`,
+/// `-i` and `-d` allow (`stream_min_buffer`), and at least
+/// `STREAM_DEFAULT_MIN_BUFFER` columns.
+/// - It changes results only through forced commits. With cuts inside indels
+///   (`SequenceStream` case 2) the smallest buffer left none on 383 Mb of
+///   human chromosomes at -p 100, chrX at -p 500 and two centromeric arrays
+///   at -p 1000. Since the paths of a homopolymer are kept too
+///   (`SequenceStream` case 2), none was left on synthetic arrays of up to
+///   3 Mb either.
+/// - Each commit has a fixed cost: at the smallest buffer runs took 2.5%
+///   (-p 100) to 6% (-p 1000) longer than at 4 times it, at twice it 0.5%.
+/// - Below about -p 400 a column costs little (under 64 MB per thread for
+///   `STREAM_DEFAULT_MIN_BUFFER` of them): the floor gives such runs more
+///   room. More columns did not make small -p faster (-p 10: 131072 columns
+///   as fast as 20000).
+pub const STREAM_DEFAULT_BUFFER_MINIMUMS: u64 = 2;
+pub const STREAM_DEFAULT_MIN_BUFFER: i64 = 20000;
+
+/// With threads (see `StreamScheduler`): the reader's windows are at most
+/// `STREAM_READ_WINDOW` symbols (at least `STREAM_MIN_READ_WINDOW`), and a
+/// chunk is about `STREAM_WINDOWS_PER_CHUNK` of them, so that chunk lengths
+/// can be chosen finely, and at least `STREAM_MIN_CHUNK_WINDOWS`; without a
+/// plan, a chunk is about `STREAM_CHUNK_CELLS` model cells of work (2.2 Mb
+/// at -p 100) at most.
+pub const STREAM_READ_WINDOW: u64 = 32768;
+pub const STREAM_MIN_READ_WINDOW: u64 = 8192;
+pub const STREAM_WINDOWS_PER_CHUNK: u64 = 8;
+pub const STREAM_MIN_CHUNK_WINDOWS: u64 = 2;
+pub const STREAM_CHUNK_CELLS: f64 = 4.4e9;
+
+// Planning (Settings::plan_threads): the input is big enough for every
+// thread once it has this many work units per thread; a thread is worth
+// using if it makes the predicted time at least PLAN_MIN_GAIN shorter;
+// stream chunk lengths tried shrink by PLAN_CHUNK_STEP; predicted times
+// closer than PLAN_TIE (relative) are a tie.
+const PLAN_UNITS_PER_THREAD: f64 = 50.0;
+const PLAN_MIN_GAIN: f64 = 0.01;
+const PLAN_CHUNK_STEP: f64 = 0.85;
+const PLAN_TIE: f64 = 1e-9;
+// Thread counts tried: every one up to PLAN_EVERY_THREADS, then 10% apart.
+const PLAN_EVERY_THREADS: usize = 64;
+const PLAN_THREAD_STEP: f64 = 1.1;
+
+/// The thread counts `Settings::plan_threads` tries for `-t asked`, in
+/// increasing order, ending with `asked`.
+fn plan_thread_counts(asked: usize) -> Vec<usize> {
+    let mut counts = Vec::new();
+    let mut t = 1;
+    while t <= asked {
+        counts.push(t);
+        t = if t < PLAN_EVERY_THREADS { t + 1 } else { (t + 1).max((t as f64 * PLAN_THREAD_STEP).ceil() as usize) };
+    }
+    if counts.last() != Some(&asked) {
+        counts.push(asked);
+    }
+    counts
+}
+
+/// PLAN_MIN_GAIN in percent, for messages.
+fn plan_gain_percent() -> String {
+    format!("{}", (PLAN_MIN_GAIN * 100.0).round() as i64)
+}
+
+/// Which limit set the default `--matrix_buffer`: a multiple of the
+/// smallest, the floor, or the largest these settings allow (`Scores`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferLimit {
+    Minimum,
+    Floor,
+    Scores,
+}
+
 /// All ULTRA settings. Field names, types and defaults follow the C++ struct.
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -150,7 +226,14 @@ pub struct Settings {
     pub cite: bool,
 
     pub in_file: String,
-    pub read_all: bool,
+    /// Use every thread asked for, even when fewer would be as fast (see
+    /// `plan_threads`).
+    pub force_threads: bool,
+    /// `--threads` as given (`plan_threads` may lower it).
+    pub threads_requested: i32,
+    /// Symbols per chunk of a sequence with threads, from `plan_threads` (0:
+    /// not planned, see `stream_chunk_windows`).
+    pub stream_chunk: u64,
 
     pub out_file: String,
     pub pval: bool,
@@ -172,7 +255,6 @@ pub struct Settings {
     pub show_seq: bool,
     pub show_deltas: bool,
     pub show_trace: bool,
-    pub show_wid: bool,
     pub show_logo_nums: bool,
     pub hide_settings: bool,
     pub suppress_out: bool,
@@ -182,9 +264,18 @@ pub struct Settings {
     pub mask_with_n: bool,
 
     pub threads: i32,
-    pub window_size: i64,
-    pub overlap: i64,
-    pub windows: i64,
+    /// The columns a `SequenceStream` keeps (`--matrix_buffer`; -1 until
+    /// set).
+    pub matrix_buffer: i64,
+    /// `-r`/`--read_all`: ignored since ULTRA 1.4.
+    pub deprecated_read_all: bool,
+    /// Print what the streams did to stderr.
+    pub stream_stats: bool,
+    /// The most bytes of kept paths a `SequenceStream` may hold before it
+    /// forces a commit, in place of `stream_segment_budget`. Not an option:
+    /// for tests, which cannot reach the real budget (at least 256 MB) with a
+    /// small input. `None` keeps the real one.
+    pub segment_budget: Option<usize>,
     pub show_memory: bool,
 
     pub min_score: f32,
@@ -242,7 +333,9 @@ impl Default for Settings {
             args: String::new(),
             cite: false,
             in_file: String::new(),
-            read_all: false,
+            force_threads: false,
+            threads_requested: 1,
+            stream_chunk: 0,
             out_file: String::new(),
             pval: false,
             disable_summary: false,
@@ -260,7 +353,6 @@ impl Default for Settings {
             show_seq: false,
             show_deltas: false,
             show_trace: false,
-            show_wid: false,
             show_logo_nums: false,
             hide_settings: false,
             suppress_out: false,
@@ -268,9 +360,10 @@ impl Default for Settings {
             mask_file: String::new(),
             mask_with_n: false,
             threads: 1,
-            window_size: -1,
-            overlap: -1,
-            windows: 1024,
+            matrix_buffer: -1,
+            deprecated_read_all: false,
+            stream_stats: false,
+            segment_budget: None,
             show_memory: false,
             min_score: -100.0_f64 as f32,
             min_length: 10,
@@ -322,12 +415,15 @@ pub const USAGE_ERROR_CODE: i32 = 2;
 pub enum CliExit {
     /// `--help`: print the text to stdout, exit 0.
     Help(String),
-    /// Unrecognised argument: print "Unrecognized flag or argument: <msg>" to stderr, exit 0.
+    /// Unrecognised argument: print "Unrecognized flag or argument: <msg>" to
+    /// stderr, exit [`USAGE_ERROR_CODE`].
     Extras(String),
     /// `--cite`: print the BibTeX entry to stdout, exit 0.
     Cite,
-    /// A CLI11 conversion/mismatch exception: `main` prints
-    /// "Standard exception caught: <msg>" to stderr and returns -1 (exit 255).
+    /// `--version`: print the version to stdout, exit 0.
+    Version,
+    /// A CLI11 conversion/mismatch error (`CLI::ParseError`): print the
+    /// message to stderr, exit [`USAGE_ERROR_CODE`].
     Exception(String),
 }
 
@@ -684,8 +780,8 @@ enum Kind {
     Positional,
     /// Takes no value; boolean target.
     Flag,
-    /// A flag whose target is a float (`--pval_loc`, `--pval_scale`): only usable as `--name=number`.
-    FlagF32,
+    /// `--version`.
+    Version,
     /// Takes exactly one value.
     Value,
     /// `--acgt`: one or more values, exactly 4 expected.
@@ -735,24 +831,6 @@ macro_rules! flag {
         }
     };
 }
-macro_rules! flagf {
-    ($s:expr, $l:expr, $f:ident) => {
-        OptDef {
-            shorts: $s,
-            longs: $l,
-            kind: Kind::FlagF32,
-            hidden: false,
-            type_name: "",
-            set: |st, r| match lex_f32(&r[0]) {
-                Some(v) => {
-                    st.$f = v;
-                    true
-                }
-                None => false,
-            },
-        }
-    };
-}
 macro_rules! val {
     ($s:expr, $l:expr, $hid:expr, $f:ident, $ty:ty, $tn:expr) => {
         OptDef {
@@ -782,6 +860,14 @@ fn option_table() -> Vec<OptDef> {
             type_name: "",
             set: |_, _| true,
         },
+        OptDef {
+            shorts: b"",
+            longs: &["version"],
+            kind: Kind::Version,
+            hidden: false,
+            type_name: "",
+            set: |_, _| true,
+        },
         // Input
         OptDef {
             shorts: b"",
@@ -794,15 +880,15 @@ fn option_table() -> Vec<OptDef> {
                 true
             },
         },
-        flag!(b"r", &["read_all"], false, read_all),
-        flag!(b"", &["readall"], true, read_all),
+        // Deprecated, ignored (try_parse_input warns)
+        flag!(b"r", &["read_all", "readall"], true, deprecated_read_all),
         // Output
         val!(b"o", &["out"], false, out_file, String, "TEXT"),
         flag!(b"", &["disable_streaming_out"], false, disable_streaming_out),
         flag!(b"c", &["show_counts"], false, show_counts),
         flag!(b"", &["pval"], false, pval),
-        flagf!(b"", &["pval_loc"], p_value_loc),
-        flagf!(b"", &["pval_scale"], p_value_scale),
+        val!(b"", &["pval_loc"], false, p_value_loc, f32, "FLOAT"),
+        val!(b"", &["pval_scale"], false, p_value_scale, f32, "FLOAT"),
         flag!(b"", &["tsv"], false, ultra_out),
         flag!(b"", &["json"], false, json_out),
         flag!(b"", &["bed"], false, bed_out),
@@ -813,8 +899,6 @@ fn option_table() -> Vec<OptDef> {
         flag!(b"", &["showdelta"], true, show_deltas),
         flag!(b"", &["show_trace"], false, show_trace),
         flag!(b"", &["showtrace"], true, show_trace),
-        flag!(b"", &["show_wid"], false, show_wid),
-        flag!(b"", &["showwid"], true, show_wid),
         flag!(b"", &["show_logo"], false, show_logo_nums),
         flag!(b"", &["showlogo"], true, show_logo_nums),
         flag!(b"", &["hs", "hide_settings"], false, hide_settings),
@@ -827,10 +911,9 @@ fn option_table() -> Vec<OptDef> {
         flag!(b"", &["nmask"], false, mask_with_n),
         // System
         val!(b"t", &["threads"], false, threads, i32, "INT"),
-        val!(b"", &["win_size"], false, window_size, i64, "INT"),
-        val!(b"", &["winsize"], true, window_size, i64, "INT"),
-        val!(b"", &["overlap"], false, overlap, i64, "INT"),
-        val!(b"", &["windows"], false, windows, i64, "INT"),
+        flag!(b"", &["force_threads"], false, force_threads),
+        val!(b"", &["matrix_buffer"], false, matrix_buffer, i64, "INT"),
+        flag!(b"", &["stream_stats"], false, stream_stats),
         flag!(b"", &["mem"], false, show_memory),
         // Filter
         val!(b"s", &["score"], false, min_score, f32, "FLOAT"),
@@ -996,13 +1079,7 @@ fn parse_args(settings: &mut Settings, argv: &[String]) -> Result<(), CliExit> {
         };
         let def = &defs[idx];
         match def.kind {
-            Kind::Help | Kind::Flag | Kind::FlagF32 => {
-                // `--pval_loc 3`: upstream takes a number only as `--pval_loc=3`.
-                if def.kind == Kind::FlagF32 && value.is_empty() && i < args.len() && args[i].parse::<f32>().is_ok() {
-                    results[idx].push(args[i].clone());
-                    i += 1;
-                    continue;
-                }
+            Kind::Help | Kind::Version | Kind::Flag => {
                 // get_flag_value: an empty value means "true".
                 results[idx].push(if value.is_empty() {
                     "true".to_string()
@@ -1101,6 +1178,9 @@ fn parse_args(settings: &mut Settings, argv: &[String]) -> Result<(), CliExit> {
         let prog = argv.first().map(String::as_str).unwrap_or("");
         return Err(CliExit::Help(help_text(prog)));
     }
+    if !results[1].is_empty() {
+        return Err(CliExit::Version);
+    }
 
     // _process_extras
     if missing.iter().any(|(mark, _)| !*mark) {
@@ -1176,10 +1256,15 @@ impl Settings {
                 let _ = std::io::stdout().flush();
                 std::process::exit(0)
             }
+            Err(CliExit::Version) => {
+                crate::writers::print_stdout(&format!("{}\n", ULTRA_VERSION_STRING));
+                let _ = std::io::stdout().flush();
+                std::process::exit(0)
+            }
             Err(CliExit::Exception(msg)) => {
                 let _ = std::io::stdout().flush();
-                eprintln!("Standard exception caught: {}", msg);
-                std::process::exit(255)
+                eprintln!("{}", msg);
+                std::process::exit(USAGE_ERROR_CODE)
             }
         }
     }
@@ -1194,7 +1279,37 @@ impl Settings {
             }
             self.args.push_str(a);
 
-            // Argument preprocessor
+            if i > 0 {
+                // Options of the overlapping windows, removed in ULTRA 1.4
+                // (otherwise the value of one would be taken for the input
+                // file)
+                let name = a.split('=').next().unwrap_or("");
+                for r in ["--overlap", "--windows", "--show_wid", "--showwid"] {
+                    if name == r {
+                        err.push_str(&format!(
+                            "{r} was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove {r} from the command line.\n"
+                        ));
+                        return Ok(false);
+                    }
+                }
+                // Deprecated in 1.4: it changed only how the input was read,
+                // never the results, so it is ignored
+                if name == "-r" || name == "--read_all" || name == "--readall" {
+                    err.push_str(&format!(
+                        "Warning: {name} is deprecated and ignored: ULTRA 1.4 reads every sequence as one continuous stream.\n"
+                    ));
+                }
+                // Renamed in 1.4: its meaning changed, so an old value is not
+                // taken
+                if name == "--win_size" || name == "--winsize" {
+                    err.push_str(&format!(
+                        "{name} is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.\n"
+                    ));
+                    return Ok(false);
+                }
+            }
+
+            // Reject single-dash long options (-foo)
             let b = a.as_bytes();
             if b.len() >= 3 && b[0] == b'-' && b[1].is_ascii_alphabetic() {
                 err.push_str(&format!(
@@ -1218,7 +1333,7 @@ impl Settings {
         };
 
         if self.in_file.is_empty() && !self.show_memory && !self.run_without_reader {
-            fail("Input file required.\n");
+            fail("Input file required. Run 'ultra --help' for usage.\n");
         }
 
         if !self.json_out {
@@ -1230,10 +1345,6 @@ impl Settings {
             }
             if self.show_logo_nums {
                 fail("--show_logo is only available with --json\n");
-            }
-            // The C++ accepts it (and ignores it) without --json.
-            if self.show_wid {
-                fail("--show_wid is only available with --json\n");
             }
         }
 
@@ -1258,41 +1369,11 @@ impl Settings {
             fail("--threads must be at least 1.\n");
         }
 
-        // long long vs unsigned long long: the signed side converts to unsigned.
-        if self.window_size != -1 && (self.window_size as u64) < self.max_period {
-            fail("--win_size cannot be smaller than --period\n");
-        }
-
-        if self.windows < self.threads as i64 {
-            fail("--windows must be at least as large as --threads\n");
-        }
-
-        // These used to pass and then panic, wrap or loop: a negative
-        // --win_size or --overlap (other than -1, "not set") became a huge
-        // unsigned size, and --windows is narrowed to a 32-bit int.
-        if self.window_size < -1 {
-            fail("--win_size must be at least 1\n");
-        }
-        if self.overlap < -1 {
-            fail("--overlap must be at least 0\n");
-        }
-        if self.windows > i32::MAX as i64 {
-            fail("--windows must be at most 2147483647\n");
-        }
-
         if self.max_period < 1 {
             fail("--period must be at least 1\n");
         }
-        // Larger values overflowed size arithmetic or were narrowed to a 32-bit int.
-        if self.max_period > i32::MAX as u64 {
-            fail("--period must be at most 2147483647\n");
-        }
         if self.split_depth > i32::MAX as u64 {
             fail("--split_depth must be at most 2147483647\n");
-        }
-        // An overlap longer than the window lowered the scores of joined repeats.
-        if self.window_size > 0 && self.overlap > self.window_size {
-            fail("--overlap cannot be larger than --win_size\n");
         }
 
         // The model takes these as 32-bit ints; larger values used to wrap
@@ -1302,6 +1383,15 @@ impl Settings {
         }
         if self.max_delete > i32::MAX as u64 {
             fail("--deletes must be at most 2147483647\n");
+        }
+
+        // The model is built with -p + 1 orders, the matrix with
+        // --matrix_buffer + 3 columns, both counted in ints.
+        if self.max_period > i32::MAX as u64 - 1 {
+            fail(&format!("--period must be at most {}\n", i32::MAX - 1));
+        }
+        if self.matrix_buffer > i32::MAX as i64 - 3 {
+            fail(&format!("--matrix_buffer must be at most {}\n", i32::MAX - 3));
         }
 
         // NaN fails no comparison, so the range checks below let it through
@@ -1346,7 +1436,7 @@ impl Settings {
             // Upstream 1.2.2 calls the integer abs() here, which truncates the
             // difference first and lets any sum strictly between 0 and 2 pass.
             if (1.0_f64 - sum as f64).abs() > 0.001 {
-                fail("--acgt arguments must sum to 1.0 \u{b1} 0.001\n");
+                fail("--acgt arguments must sum to 1.0 +/- 0.001\n");
             }
         }
 
@@ -1444,79 +1534,270 @@ impl Settings {
         self.parse_input(&combined)
     }
 
-    /// Number of DP states per column. Also sets `windows = -1` when `read_all` is set.
-    pub fn calculate_num_states(&mut self) -> i32 {
-        let mut num_of_states: i32 = 0;
-
-        // `int i` compared with `unsigned long long` limits: i converts to unsigned.
-        let mut i: i32 = 0;
-        while (i as u64) < self.max_period {
-            num_of_states += 1;
-
-            if (i as u64) <= self.max_insert {
-                if i > 1 {
-                    num_of_states += i - 1;
-                }
-            } else {
-                // int += unsigned long long: computed in 64 bits, truncated back to int.
-                num_of_states = num_of_states.wrapping_add(self.max_insert as i32);
-            }
-
-            if (i as u64) <= self.max_delete {
-                if i > 1 {
-                    num_of_states += i - 1;
-                }
-            } else {
-                num_of_states = num_of_states.wrapping_add(self.max_delete as i32);
-            }
-            i += 1;
-        }
-
-        if self.read_all {
-            self.windows = -1;
-        }
-
-        num_of_states
+    /// The smallest `--matrix_buffer` these `-p`, `-i` and `-d` allow
+    /// (`stream_min_buffer`).
+    pub fn stream_min_buffer(&self) -> u64 {
+        stream_min_buffer(self.max_period as i64, self.max_insert as i64, self.max_delete as i64)
     }
 
-    /// Derive window size, overlap and base frequencies from the parsed settings.
-    pub fn assign_settings(&mut self) {
+    /// `STREAM_DEFAULT_BUFFER_MINIMUMS` times the smallest buffer these `-p`,
+    /// `-i` and `-d` allow, or `STREAM_DEFAULT_MIN_BUFFER` columns if that is
+    /// more, and which.
+    pub fn default_matrix_buffer(&self) -> (i64, BufferLimit) {
+        let mut buffer = STREAM_DEFAULT_BUFFER_MINIMUMS.saturating_mul(self.stream_min_buffer()).min(i64::MAX as u64) as i64;
+        let mut reason = BufferLimit::Minimum;
+        if buffer < STREAM_DEFAULT_MIN_BUFFER {
+            buffer = STREAM_DEFAULT_MIN_BUFFER;
+            reason = BufferLimit::Floor;
+        }
+        // (A buffer past i32::MAX is an error, see assign_settings: the
+        // scores of such a -p are not worth computing.)
+        let most = if buffer <= i32::MAX as i64 { self.max_matrix_buffer() } else { buffer };
+        if buffer > most && most >= self.stream_min_buffer().min(i64::MAX as u64) as i64 {
+            buffer = most;
+            reason = BufferLimit::Scores;
+        }
+        (buffer, reason)
+    }
+
+    /// The largest `--matrix_buffer` whose scores stay in range with these
+    /// settings (see [`UModel::max_exact_columns`]).
+    pub fn max_matrix_buffer(&self) -> i64 {
+        let mut probe = UModel::scores_only(
+            self.max_period.wrapping_add(1) as i32,
+            self.max_insert as i32,
+            self.max_delete as i32,
+        );
+        self.configure_model(&mut probe);
+        let most = probe.max_exact_columns();
+        // SequenceStream's matrix has 3 more columns than the buffer
+        if most > 3 {
+            (most - 3).min(i64::MAX as u64) as i64
+        } else {
+            0
+        }
+    }
+
+    /// The largest `-p` these settings can run with, or `None` when not even
+    /// `-p 1` can. A longer period needs a longer matrix buffer
+    /// ([`stream_min_buffer`](Self::stream_min_buffer)) and leaves a shorter
+    /// one whose scores stay in range
+    /// ([`max_matrix_buffer`](Self::max_matrix_buffer)), so the periods that
+    /// fit are those up to some largest one. Meant for a `max_period` that
+    /// does not fit: the search looks below it.
+    pub fn largest_period(&self) -> Option<u64> {
+        let fits = |period: u64| {
+            let mut s = self.clone();
+            s.max_period = period;
+            s.stream_min_buffer().min(i64::MAX as u64) as i64 <= s.max_matrix_buffer()
+        };
+        if !fits(1) {
+            return None;
+        }
+        // fits(low) holds and fits(high) does not
+        let (mut low, mut high) = (1, self.max_period.max(2));
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Some(low)
+    }
+
+    /// Sets `model`'s probabilities from these settings and computes its
+    /// scores.
+    pub fn configure_model(&self, model: &mut UModel) {
+        // Assigned before calculate_scores, which turns it into its log2.
+        model.period_decay = self.period_decay;
+
+        model.set_match_probabilities(self.match_probability);
+        model.set_atcg_probabilities(self.a_freq, self.t_freq, self.c_freq, self.g_freq);
+
+        model.tp_zero_to_match = self.transition_nr;
+        model.tp_match_to_zero = self.transition_rn;
+
+        model.tp_match_to_insertion = self.transition_ri;
+        model.tp_match_to_deletion = self.transition_rd;
+
+        model.tp_consecutive_insertion = self.transition_ii;
+        model.tp_consecutive_deletion = self.transition_dd;
+
+        model.calculate_scores();
+    }
+
+    /// Bytes of the matrix per kept column (see `UMatrix`: the score and
+    /// traceback of every order, and the blocked kernel's emission arrays).
+    pub fn matrix_bytes_per_column(&self) -> f64 {
+        let mut bytes = (self.max_period as f64 + 1.0) * 8.0;
+        if crate::umodel::uses_blocked_kernel(self.max_insert as usize, self.max_delete as usize) {
+            bytes += crate::umodel::POSITION_EMISSION_ARRAYS as f64 * 4.0;
+        }
+        bytes
+    }
+
+    /// Model cells per column, as `UMatrix::create_matrix` counts them: the
+    /// background row (order 0) and, for each order `1..=max_period`, its
+    /// match cell and `min(order - 1, -i)` insertion and `min(order - 1, -d)`
+    /// deletion cells.
+    pub fn model_cells(&self) -> f64 {
+        let mut cells = 0.0;
+        // closed forms of the C++ loop over 0..=max_period
+        let p = self.max_period as f64;
+        cells += p + 1.0;
+        let part = |k: f64| -> f64 {
+            // sum over i = 0..=p of (i <= k ? max(i - 1, 0) : k)
+            let below = k.min(p);
+            let tri = if below >= 2.0 { (below - 1.0) * below / 2.0 } else { 0.0 };
+            tri + (p - below).max(0.0) * k
+        };
+        cells += part(self.max_insert as f64);
+        cells += part(self.max_delete as f64);
+        cells
+    }
+
+    /// The reader's window length.
+    pub fn stream_read_window(&self) -> u64 {
+        let buffer = self.matrix_buffer.max(0) as u64;
+        if self.threads <= 1 {
+            return buffer;
+        }
+        let mut fine = STREAM_READ_WINDOW;
+        if self.stream_chunk > 0 {
+            fine = STREAM_MIN_READ_WINDOW.max(self.stream_chunk / STREAM_WINDOWS_PER_CHUNK);
+        }
+        buffer.min(fine.min(STREAM_READ_WINDOW))
+    }
+
+    /// Windows per chunk (with threads).
+    pub fn stream_chunk_windows(&self) -> u64 {
+        let read = self.stream_read_window() as f64;
+        let mut chunk = self.stream_chunk as f64;
+        if chunk <= 0.0 {
+            // not planned: about STREAM_CHUNK_CELLS of work
+            chunk = (STREAM_CHUNK_CELLS / self.model_cells() / read).floor() * read;
+        }
+        STREAM_MIN_CHUNK_WINDOWS.max((chunk / read).ceil() as u64)
+    }
+
+    /// Chunks `StreamScheduler` reads ahead of the first one a stream reads.
+    pub fn stream_horizon_chunks(threads: usize) -> usize {
+        // Each stream's own chunk and the next one, which it goes on into to
+        // stitch, and the chunk being read
+        2 * threads + 1
+    }
+
+    /// Windows in the reader's pool.
+    pub fn stream_pool_windows(&self) -> i64 {
+        // One stream: the window it is fed and the one read meanwhile. With
+        // threads: the chunks of the read horizon past the first one a stream
+        // reads, that one, and a free chunk's worth so that a stream going on
+        // into the next chunk always gets its windows (see
+        // StreamScheduler::new).
+        if self.threads <= 1 {
+            return 2;
+        }
+        let chunk = self.stream_chunk_windows() as i64;
+        (Self::stream_horizon_chunks(self.threads as usize) as i64 + 2).saturating_mul(chunk)
+    }
+
+    /// Lowers `threads` to the fewest that analyse the input within
+    /// `PLAN_MIN_GAIN` of the predicted time of all of them (from the
+    /// sequence lengths in the input), unless `force_threads`, and sets
+    /// `stream_chunk`. Only for a regular file (a pipe cannot be read twice).
+    /// Returns whether it lowered `threads`. Not used by `--tune`, which runs
+    /// many settings.
+    pub fn plan_threads(&mut self) -> bool {
+        self.threads_requested = self.threads;
+        if self.threads <= 1 || self.in_file.is_empty() {
+            return false;
+        }
+        // Only a file can be read twice: a pipe would be used up here.
+        if !std::fs::metadata(&self.in_file).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+
+        let p = self.max_period as i64;
+        let (ins, del) = (self.max_insert as i64, self.max_delete as i64);
+        let mut model = RunModel {
+            cells: self.model_cells(),
+            // A boundary costs at least the next chunk's warm-up and one
+            // check step (see StreamScheduler); inside long repeats more,
+            // depending on the sequence.
+            extension: stream_cold_start(p, ins, del) as f64 + stream_keep_columns(p, ins, del) as f64,
+            // At least STREAM_MIN_CHUNK_WINDOWS of the smallest read windows
+            fewest_chunk: STREAM_MIN_CHUNK_WINDOWS as f64 * STREAM_MIN_READ_WINDOW as f64,
+            ..RunModel::default()
+        };
+        // At most about STREAM_CHUNK_CELLS (2.2 Mb at -p 100), so that a
+        // repeat across a boundary costs a few seconds at most.
+        model.most_chunk = model.fewest_chunk.max(STREAM_CHUNK_CELLS / model.cells);
+
+        // A longer input keeps every thread busy anyway; it is not read
+        // further.
+        let asked = self.threads as usize;
+        let unit = model.most_chunk;
+        let (lengths, truncated) = sequence_lengths(&self.in_file, PLAN_UNITS_PER_THREAD * asked as f64 * unit);
+        if lengths.is_empty() || truncated {
+            return false;
+        }
+        model.lengths = lengths;
+        // Every chunk length up to the longest sequence is considered: with
+        // the input known (it is short enough to have been read), one chunk
+        // per thread may be best.
+        let mut longest = 0.0f64;
+        for &len in &model.lengths {
+            model.most_chunk = model.most_chunk.max(len as f64);
+            longest = longest.max(len as f64);
+        }
+
+        // Every thread count up to PLAN_EVERY_THREADS, then counts
+        // PLAN_THREAD_STEP apart, and the one asked for: each costs time in
+        // proportion to the input read, which grows with -t.
+        let counts = plan_thread_counts(asked);
+        let mut scratch = Vec::new();
+        let mut time = Vec::with_capacity(counts.len());
+        let mut chunk = Vec::with_capacity(counts.len());
+        let mut best = -1.0f64;
+        for &t in &counts {
+            let (tt, c) = model.time(t, &mut scratch);
+            time.push(tt);
+            chunk.push(c);
+            if best < 0.0 || tt < best {
+                best = tt;
+            }
+        }
+        // The fewest threads within PLAN_MIN_GAIN of the fastest.
+        let pick = (0..counts.len()).find(|&i| time[i] <= (1.0 + PLAN_MIN_GAIN) * best).unwrap_or(counts.len() - 1);
+        let used = counts[pick];
+        // A chunk longer than the longest sequence splits nothing (the same
+        // units), but the reader keeps several chunks of windows: at a small
+        // -p the longest chunk tried is gigabases.
+        let pick = if self.force_threads { counts.len() - 1 } else { pick };
+        self.stream_chunk = chunk[pick].min(longest.max(model.fewest_chunk)) as u64;
+        if used >= asked || self.force_threads {
+            return false;
+        }
+        let _ = std::io::stdout().flush();
+        eprintln!(
+            "Warning: -t {} lowered to {}: from the sequence lengths, more threads are predicted to make this run less than {}% faster. Use --force_threads to keep {}.",
+            asked,
+            used,
+            plan_gain_percent(),
+            asked
+        );
+        self.threads = used as i32;
+        true
+    }
+
+    /// Sets the base frequencies and the matrix buffer from the parsed
+    /// settings. An error if the buffer these settings need is more than
+    /// they allow.
+    pub fn assign_settings(&mut self) -> Result<(), UltraError> {
         if !self.mask_file.is_empty() {
             self.produce_mask = true;
-        }
-
-        if self.overlap == -1 {
-            self.overlap = self.max_period as i64;
-        }
-
-        if self.window_size == -1 {
-            let num_states = self.calculate_num_states();
-            // int * unsigned long long: the int sign-extends to 64 bits.
-            let period_memory: u64 = (num_states as i64 as u64).wrapping_mul(self.max_period);
-            let factor: u64 = if period_memory <= 1000 {
-                10000 // itty bitty models use ~40 mb per thread
-            } else if period_memory <= 10000 {
-                2000 // tiny models use 80 mb per thread
-            } else if period_memory <= 200000 {
-                1000 // small models use less than 160 mb per thread
-            } else if period_memory <= 2000000 {
-                500 // medium models use less than 1 GB per thread
-            } else if period_memory <= 20000000 {
-                100
-            } else if period_memory <= 50000000 {
-                50
-            } else {
-                25 // large models use less than 4 GB per thread
-            };
-            self.window_size = factor.wrapping_mul(self.max_period) as i64;
-        }
-
-        // calculate_num_states makes read_all read the whole file
-        // (windows = -1), but it runs here only without --win_size, so with
-        // one (as in a tuning run, which never prints the memory estimate)
-        // the input was streamed after all.
-        if self.read_all {
-            self.windows = -1;
         }
 
         self.a_freq = (self.at as f64 / 2.0) as f32;
@@ -1535,84 +1816,126 @@ impl Settings {
             self.t_freq = self.acgt[3] / sum;
         }
 
+        // (The default buffer and its limit depend on the model's scores,
+        // which the frequencies above are part of.)
+        let default_buffer = self.matrix_buffer == -1;
+        if default_buffer {
+            self.matrix_buffer = self.default_matrix_buffer().0;
+        }
+        let need = self.stream_min_buffer();
+        if self.matrix_buffer < need.min(i64::MAX as u64) as i64 {
+            if !default_buffer {
+                let _ = std::io::stdout().flush();
+                eprintln!(
+                    "Warning: --matrix_buffer {} raised to {}, the smallest these -p, -i and -d allow",
+                    self.matrix_buffer, need
+                );
+            }
+            self.matrix_buffer = need.min(i64::MAX as u64) as i64;
+        }
+        if self.matrix_buffer > i32::MAX as i64 - 3 {
+            return Err(UltraError::new(format!(
+                "Error: --period {} needs a matrix buffer of {} columns, more than the at most {} supported",
+                self.max_period,
+                self.matrix_buffer,
+                i32::MAX - 3
+            )));
+        }
+        // The scores are 32-bit integers (see Score): how far they can move
+        // over the matrix depends on the probabilities and -p.
+        let most = self.max_matrix_buffer();
+        if self.matrix_buffer > most {
+            if most < need.min(i64::MAX as u64) as i64 {
+                return Err(UltraError::new(match self.largest_period() {
+                    Some(largest) => format!(
+                        "Error: -p {} is too large for these settings: the largest period they support is {}",
+                        self.max_period, largest
+                    ),
+                    None => format!(
+                        "Error: these -p, -i and -d need a matrix buffer of at least {} columns, more than the scores support with these probabilities",
+                        need
+                    ),
+                }));
+            }
+            return Err(UltraError::new(format!(
+                "Error: --matrix_buffer {} is more than the {} columns these settings allow",
+                self.matrix_buffer, most
+            )));
+        }
+
         if self.no_split {
             self.max_split = 0;
         }
+        Ok(())
     }
 
-    /// The text `print_memory_usage` writes to stdout.
-    ///
-    /// The C++ counts a score for every model state in every column of a
-    /// window. This port keeps every state only for two columns and, for
-    /// the rest, the background and match scores and the traceback entries,
-    /// `max_period + 1` of each per column (see `umatrix`), plus, for models
-    /// that use the blocked steady-state kernel, ten emission scores per
-    /// window position (see `umodel`), so "DP matrix cells" and "Total size"
-    /// are computed for that layout. The other lines are the C++ ones.
-    pub fn memory_usage_string(&mut self) -> String {
-        let num_states = self.calculate_num_states();
-        // All the C++ arithmetic here is on 64-bit integers that may wrap.
-        let total_window: i64 = self.window_size.wrapping_add(self.overlap.wrapping_mul(2));
-        let rows_per_column = self.max_period.wrapping_add(1);
-        // History scores and traceback entries for every column, plus every
-        // state of the previous and the current column.
-        let mut dp_size = rows_per_column
-            .wrapping_mul(total_window as u64)
-            .wrapping_mul(2)
-            .wrapping_add((num_states as u64).wrapping_mul(2));
-        // The blocked steady-state kernel also keeps emission scores by
-        // window position.
-        if crate::umodel::uses_blocked_kernel(self.max_insert as usize, self.max_delete as usize) {
-            dp_size = dp_size.wrapping_add(
-                crate::umodel::POSITION_EMISSION_ARRAYS.wrapping_mul(total_window as u64),
-            );
+    /// The memory a run takes, in bytes: the matrices of every thread and
+    /// the reader's windows (the low end), and the most the paths kept inside
+    /// long arrays may add per thread.
+    pub fn memory_estimate(&self) -> (f64, f64) {
+        let threads = self.threads as f64;
+        let columns = self.matrix_buffer as f64;
+        let per_column = self.matrix_bytes_per_column();
+        // The kept columns, and every state of the previous and current
+        // column
+        let matrix = columns * per_column + 2.0 * self.model_cells() * 4.0;
+        // The reader's windows
+        let input = self.stream_read_window() as f64 * self.stream_pool_windows().max(1) as f64;
+        let estimate = matrix * threads + input;
+        // The paths kept inside long arrays with little variation
+        let kept = stream_segment_budget((self.max_period as f64 + 1.0) * columns * 8.0);
+        (estimate, kept)
+    }
+
+    /// The text `print_memory_usage` writes.
+    pub fn memory_usage_string(&self) -> String {
+        let columns = self.matrix_buffer as f64;
+        let per_column = self.matrix_bytes_per_column();
+        let matrix = columns * per_column + 2.0 * self.model_cells() * 4.0;
+        let (estimate, kept) = self.memory_estimate();
+
+        let mut reason = "set with --matrix_buffer".to_string();
+        let (default, why) = self.default_matrix_buffer();
+        if default == self.matrix_buffer {
+            reason = match why {
+                BufferLimit::Minimum => format!(
+                    "default: {} x the smallest the model allows, {}",
+                    STREAM_DEFAULT_BUFFER_MINIMUMS,
+                    self.stream_min_buffer()
+                ),
+                BufferLimit::Floor => format!("default: at least {} columns", STREAM_DEFAULT_MIN_BUFFER),
+                BufferLimit::Scores => "default: the most these settings allow".to_string(),
+            };
         }
+
         let mut s = String::new();
         s.push_str("----------------------------\n");
-        s.push_str(&format!("Maximum repeat period: {}\n", self.max_period));
-        s.push_str(&format!("Number of model states: {}\n", num_states));
-        s.push_str(&format!("Total sequence window size: {}\n", total_window));
-        s.push_str(&format!("DP matrix cells: {}\n", dp_size));
+        s.push_str(&format!("Model: periods up to {}, {:.0} states\n", self.max_period, self.model_cells()));
         s.push_str(&format!("Threads: {}\n", self.threads));
-        dp_size = dp_size.wrapping_mul(self.threads as u64);
-        dp_size = dp_size.wrapping_mul(4);
-        s.push_str(&format!("Sequence window queue length: {}\n", self.windows as u64));
-        dp_size = dp_size.wrapping_add(total_window.wrapping_mul(self.windows) as u64);
-        let gb_size: f32 = ((dp_size as f32) as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
-        if gb_size as f64 > 0.09 {
-            s.push_str(&format!("Total size: {:.2} GB ({} bytes)\n", gb_size as f64, dp_size));
-        } else {
-            s.push_str(&format!("Total size: ({} bytes)\n", dp_size));
-        }
+        s.push_str(&format!("Matrix buffer: {} columns ({})\n", self.matrix_buffer, reason));
+        s.push_str(&format!("Matrix per thread: {} ({:.0} bytes per column)\n", size_text(matrix), per_column));
+        s.push_str(&format!("Paths kept per thread inside satellite arrays: up to {}\n", size_text(kept)));
+        s.push_str(&format!(
+            "Estimated memory: {} to {}\n",
+            size_text(estimate),
+            size_text(estimate + kept * self.threads as f64)
+        ));
         s.push_str("----------------------------\n");
-        s.push_str(
-            "*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices\n",
-        );
+        s.push_str("*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end\n");
+        s.push_str("*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time\n");
+        if self.in_file.is_empty() && self.threads > 1 {
+            s.push_str("*Give the input file too, so that --threads is planned as in the real run\n");
+        }
         s.push_str("============================\n");
         s
     }
 
-    /// The "Total size" of [`memory_usage_string`](Self::memory_usage_string) in bytes,
-    /// or `None` when it does not fit in 64 bits. With `read_all` the whole input is
-    /// held in memory and its size is not known here, so the estimate leaves the
-    /// queue of sequence windows out.
-    pub fn memory_usage_bytes(&mut self) -> Option<u64> {
-        let num_states = self.calculate_num_states() as u64;
-        let total_window = u64::try_from(self.window_size.checked_add(self.overlap.checked_mul(2)?)?).ok()?;
-        let mut cells = self.max_period.checked_add(1)?.checked_mul(total_window)?.checked_mul(2)?.checked_add(num_states.checked_mul(2)?)?;
-        if crate::umodel::uses_blocked_kernel(self.max_insert as usize, self.max_delete as usize) {
-            cells = cells.checked_add(crate::umodel::POSITION_EMISSION_ARRAYS.checked_mul(total_window)?)?;
-        }
-        let matrices = cells.checked_mul(u64::try_from(self.threads).ok()?)?.checked_mul(4)?;
-        if self.read_all {
-            return Some(matrices);
-        }
-        matrices.checked_add(total_window.checked_mul(u64::try_from(self.windows).ok()?)?)
-    }
-
-    /// Writes [`memory_usage_string`](Self::memory_usage_string) to stdout.
-    pub fn print_memory_usage(&mut self) -> std::io::Result<()> {
-        std::io::stdout().lock().write_all(self.memory_usage_string().as_bytes())
+    /// Writes [`memory_usage_string`](Self::memory_usage_string) to `out`
+    /// (`main` passes stdout with `--mem`, else stderr, to keep it out of
+    /// output on stdout).
+    pub fn print_memory_usage(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        out.write_all(self.memory_usage_string().as_bytes())?;
+        out.flush()
     }
 
     /// Settings as the JSON fragment written into output files.
@@ -1633,7 +1956,6 @@ impl Settings {
         s(&mut j, "args", &self.args);
 
         s(&mut j, "in_file", &self.in_file);
-        b(&mut j, "read_all", self.read_all);
 
         s(&mut j, "out_file", &self.out_file);
         b(&mut j, "pval", self.pval);
@@ -1648,7 +1970,6 @@ impl Settings {
         b(&mut j, "show_seq", self.show_seq);
         b(&mut j, "show_deltas", self.show_deltas);
         b(&mut j, "show_trace", self.show_trace);
-        b(&mut j, "show_wid", self.show_wid);
         b(&mut j, "show_logo_nums", self.show_logo_nums);
         b(&mut j, "suppress_out", self.suppress_out);
 
@@ -1657,9 +1978,10 @@ impl Settings {
         b(&mut j, "mask_with_n", self.mask_with_n);
 
         n(&mut j, "threads", self.threads);
-        n(&mut j, "window_size", self.window_size);
-        n(&mut j, "overlap", self.overlap);
-        n(&mut j, "windows", self.windows);
+        b(&mut j, "force_threads", self.force_threads);
+        n(&mut j, "threads_requested", self.threads_requested);
+        n(&mut j, "matrix_buffer", self.matrix_buffer);
+        b(&mut j, "stream_stats", self.stream_stats);
 
         f(&mut j, "min_score", self.min_score);
         n(&mut j, "min_length", self.min_length);
@@ -1692,6 +2014,166 @@ impl Settings {
         j.pop();
         j.push('\n');
         j
+    }
+}
+
+/// "1.25 GB", "12.0 MB", "64 KB".
+fn size_text(bytes: f64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes >= GB {
+        format!("{:.2} GB", bytes / GB)
+    } else if bytes < MB {
+        format!("{:.0} KB", bytes / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes / MB)
+    }
+}
+
+/// The number of symbols of each sequence of a FASTA file, counted as
+/// `SequenceWindow::read_line` counts them (alphanumeric characters, '>' and
+/// ';' lines skipped), up to about `limit` symbols in all (then the second
+/// value is true). Empty when the file cannot be read.
+fn sequence_lengths(path: &str, limit: f64) -> (Vec<u64>, bool) {
+    use std::io::{Seek, SeekFrom};
+    let mut lengths: Vec<u64> = Vec::new();
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return (lengths, false);
+    };
+    // /dev/stdin (or /dev/fd/N) redirected from a file passes the regular
+    // file check but shares its offset with the descriptor the reader uses
+    // later: put it back where it was.
+    let start = f.stream_position().ok();
+    let truncated = count_symbols(&mut f, limit, &mut lengths);
+    if let Some(pos) = start {
+        let _ = f.seek(SeekFrom::Start(pos));
+    }
+    (lengths, truncated)
+}
+
+/// [`sequence_lengths`] from an open file: appends the lengths to `lengths`
+/// and returns whether it stopped at `limit` symbols.
+fn count_symbols(f: &mut std::fs::File, limit: f64, lengths: &mut Vec<u64>) -> bool {
+    use std::io::Read;
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut line_start, mut skip_line) = (true, false);
+    let mut total = 0.0f64;
+    loop {
+        let got = match f.read(&mut buf) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => n,
+        };
+        for &c in &buf[..got] {
+            if c == b'\n' {
+                line_start = true;
+                skip_line = false;
+                continue;
+            }
+            if line_start {
+                line_start = false;
+                if c == b'>' {
+                    lengths.push(0);
+                    skip_line = true;
+                    continue;
+                }
+                if c == b';' {
+                    skip_line = true;
+                    continue;
+                }
+            }
+            if !skip_line && c.is_ascii_alphanumeric() {
+                if lengths.is_empty() {
+                    lengths.push(0);
+                }
+                *lengths.last_mut().unwrap() += 1;
+                total += 1.0;
+            }
+        }
+        if total >= limit {
+            return true;
+        }
+    }
+}
+
+/// The time (in model cells) for `workers` workers to take the units, in
+/// order, each to the first free one, as `StreamScheduler` hands out chunks.
+fn makespan(units: &[f64], workers: usize) -> f64 {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    // Times are not negative, so their bits sort as the times do.
+    let mut free: BinaryHeap<Reverse<u64>> = (0..workers).map(|_| Reverse(0f64.to_bits())).collect();
+    let mut end = 0.0f64;
+    for &u in units {
+        let Some(Reverse(t)) = free.pop() else { break };
+        let t = f64::from_bits(t) + u;
+        free.push(Reverse(t.to_bits()));
+        end = end.max(t);
+    }
+    end
+}
+
+/// What `plan_threads` models of a run.
+#[derive(Default)]
+struct RunModel {
+    lengths: Vec<u64>,
+    /// Per column.
+    cells: f64,
+    /// Columns a chunk boundary costs twice.
+    extension: f64,
+    /// Longest chunk.
+    most_chunk: f64,
+    /// Shortest chunk.
+    fewest_chunk: f64,
+}
+
+impl RunModel {
+    /// The work units (in cells) with `t` threads and chunks of `chunk`
+    /// symbols.
+    fn units(&self, t: usize, chunk: f64, out: &mut Vec<f64>) {
+        out.clear();
+        for &len in &self.lengths {
+            if len == 0 {
+                continue;
+            }
+            let l = len as f64;
+            if t == 1 {
+                out.push(l * self.cells);
+            } else {
+                let mut at = 0.0;
+                while at < l {
+                    let ext = if at + chunk < l { self.extension } else { 0.0 };
+                    out.push((chunk.min(l - at) + ext) * self.cells);
+                    at += chunk;
+                }
+            }
+        }
+    }
+
+    /// The predicted time with `t` threads, and the stream chunk length that
+    /// gives it: the fastest from `most_chunk` down (the longest on a tie),
+    /// trading the extensions of short chunks against the threads left idle
+    /// at the end by long ones.
+    fn time(&self, t: usize, scratch: &mut Vec<f64>) -> (f64, f64) {
+        let mut chunk = self.most_chunk;
+        if t == 1 {
+            self.units(t, chunk, scratch);
+            return (makespan(scratch, t), chunk);
+        }
+        let mut best = -1.0f64;
+        let mut c = self.most_chunk;
+        while c >= self.fewest_chunk {
+            self.units(t, c, scratch);
+            let time = makespan(scratch, t);
+            if best < 0.0 || time < best * (1.0 - PLAN_TIE) {
+                best = time;
+                chunk = c;
+            }
+            if scratch.len() as f64 >= PLAN_UNITS_PER_THREAD * t as f64 {
+                break; // shorter chunks only add extensions
+            }
+            c *= PLAN_CHUNK_STEP;
+        }
+        (best, chunk)
     }
 }
 
@@ -1829,6 +2311,7 @@ mod tests {
             Ok(false) => ("Fail".into(), err),
             Err(CliExit::Help(_)) => ("Help".into(), String::new()),
             Err(CliExit::Cite) => ("Cite".into(), String::new()),
+            Err(CliExit::Version) => ("Version".into(), String::new()),
             Err(CliExit::Extras(m)) => ("Extras".into(), m),
             Err(CliExit::Exception(m)) => ("Exc".into(), m),
         }
@@ -1857,11 +2340,20 @@ mod tests {
 
     #[test]
     fn json_cases_give_the_listed_settings() {
+        let dir = std::env::temp_dir().join(format!("ultra_json_cases_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ex.fa");
+        std::fs::write(&path, ">a\nACGTACGTAC\n").unwrap();
+        let ex_fa = path.to_str().unwrap();
         for (a, expected) in JSON_CASES {
             let mut s = Settings::new();
             let mut err = String::new();
             assert_eq!(s.try_parse_input(&argv(a), &mut err), Ok(true), "{:?}: {}", a, err);
-            s.assign_settings();
+            s.assign_settings().unwrap();
+            // Planned as the C++ was, for an ex.fa of one short sequence
+            let keep = std::mem::replace(&mut s.in_file, ex_fa.to_string());
+            s.plan_threads();
+            s.in_file = keep;
             let full = format!(
                 "{{\"Version\": \"{}\", \n\"Parameters\": {{\n{}}}}}\n",
                 ULTRA_VERSION_STRING,
@@ -1878,7 +2370,7 @@ mod tests {
         let mut err = String::new();
         let a = ["./ultra", "-o", "out \"1\".json", "C:\\data\\ex.fa"];
         assert_eq!(s.try_parse_input(&argv(&a), &mut err), Ok(true), "{err}");
-        s.assign_settings();
+        s.assign_settings().unwrap();
         let j = s.json_string();
         assert!(j.contains("\"in_file\": \"C:\\\\data\\\\ex.fa\",\n"), "{j}");
         assert!(j.contains("\"out_file\": \"out \\\"1\\\".json\",\n"), "{j}");
@@ -1888,30 +2380,23 @@ mod tests {
         );
     }
 
-    /// Every line but the two sizes, which this port computes for its own
-    /// matrix layout, is the C++ one.
+    /// The estimate is the C++ one, line for line.
     #[test]
     fn memory_cases_match_reference() {
-        let same_as_cpp = |text: &str| -> String {
-            text.lines()
-                .filter(|l| !l.starts_with("DP matrix cells: ") && !l.starts_with("Total size: "))
-                .map(|l| format!("{l}\n"))
-                .collect()
-        };
         for (a, expected) in MEM_CASES {
             let mut s = Settings::new();
             let mut err = String::new();
             assert_eq!(s.try_parse_input(&argv(a), &mut err), Ok(true), "{:?}: {}", a, err);
-            s.assign_settings();
-            let got = s.memory_usage_string();
-            assert_eq!(same_as_cpp(&got), same_as_cpp(expected), "memory for {:?}", a);
-            assert_eq!(got.lines().count(), expected.lines().count(), "memory for {:?}", a);
+            s.assign_settings().unwrap();
+            s.plan_threads();
+            assert_eq!(s.memory_usage_string(), *expected, "memory for {:?}", a);
         }
     }
 
-    /// Values that used to pass validation and then misbehave are rejected:
-    /// NaN (which fails no range comparison), negative --win_size / --overlap
-    /// other than -1, --windows above i32::MAX, and --show_wid without --json.
+    /// Values that used to pass validation and then misbehave are rejected
+    /// (NaN fails no range comparison), and so are the options of the
+    /// overlapping windows, which ULTRA 1.4 removed. `-r` is ignored with a
+    /// warning.
     #[test]
     fn invalid_values_are_rejected() {
         let cases: &[(&[&str], &str)] = &[
@@ -1920,10 +2405,13 @@ mod tests {
             (&["-s", "nan"], "--score must be a number\n"),
             (&["--split_threshold", "nan"], "--split_threshold must be a number\n"),
             (&["--acgt", "0.25", "nan", "0.25", "0.25"], "--acgt arguments must be numbers\n"),
-            (&["--win_size", "-2"], "--win_size must be at least 1\n"),
-            (&["--overlap", "-5"], "--overlap must be at least 0\n"),
-            (&["--windows", "4294967296"], "--windows must be at most 2147483647\n"),
-            (&["--show_wid"], "--show_wid is only available with --json\n"),
+            (&["--overlap", "5"], "--overlap was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --overlap from the command line.\n"),
+            (&["--windows=10"], "--windows was removed in ULTRA 1.4"),
+            (&["--show_wid"], "--show_wid was removed in ULTRA 1.4"),
+            (&["--win_size", "5000"], "--win_size is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.\n"),
+            (&["--winsize", "5000"], "--winsize is no longer supported"),
+            (&["-p", "2147483647"], "--period must be at most 2147483646\n"),
+            (&["--matrix_buffer", "2147483645"], "--matrix_buffer must be at most 2147483644\n"),
         ];
         for (extra, msg) in cases {
             // The file first: --acgt takes the arguments after it.
@@ -1934,44 +2422,83 @@ mod tests {
             assert_eq!(s.try_parse_input(&argv(&a), &mut err), Ok(false), "{a:?}");
             assert!(err.contains(msg), "{a:?}: {err}");
         }
-        for ok in [&["--win_size", "-1"][..], &["--overlap", "-1"], &["--overlap", "0"], &["--json", "--show_wid"], &["--score=-inf"]] {
+        for ok in [&["--score=-inf"][..], &["--matrix_buffer", "5"], &["-t", "3", "--force_threads", "--stream_stats"]] {
             let mut a = vec!["./ultra"];
             a.extend_from_slice(ok);
             a.push("x.fa");
             let mut s = Settings::new();
             let mut err = String::new();
             assert_eq!(s.try_parse_input(&argv(&a), &mut err), Ok(true), "{a:?}: {err}");
+            assert!(err.is_empty(), "{a:?}: {err}");
+        }
+        for r in ["-r", "--read_all", "--readall"] {
+            let mut s = Settings::new();
+            let mut err = String::new();
+            assert_eq!(s.try_parse_input(&argv(&["./ultra", r, "x.fa"]), &mut err), Ok(true), "{r}");
+            assert_eq!(
+                err,
+                format!("Warning: {r} is deprecated and ignored: ULTRA 1.4 reads every sequence as one continuous stream.\n")
+            );
         }
     }
 
-    /// --tune_file tunes; --read_all reads the whole file with --win_size too.
+    /// --tune_file tunes.
     #[test]
-    fn tune_file_tunes_and_read_all_keeps_its_window_count() {
+    fn tune_file_tunes() {
         let mut s = Settings::new();
         let mut err = String::new();
         assert_eq!(s.try_parse_input(&argv(&["./ultra", "--tune_file", "grid.txt", "x.fa"]), &mut err), Ok(true));
         assert!(s.tune);
-
-        let mut s = Settings::new();
-        assert_eq!(s.try_parse_input(&argv(&["./ultra", "-r", "--win_size", "2000", "x.fa"]), &mut err), Ok(true));
-        s.assign_settings();
-        assert_eq!(s.windows, -1);
     }
 
-    /// -r has no window count to multiply by; the estimate is the DP matrices alone.
+    /// The default buffer is twice the smallest the model allows, and at
+    /// least STREAM_DEFAULT_MIN_BUFFER; a smaller one is raised to the
+    /// smallest.
     #[test]
-    fn memory_estimate_with_read_all_leaves_out_the_window_queue() {
-        let mut err = String::new();
-        let mut streamed = Settings::new();
-        assert_eq!(streamed.try_parse_input(&argv(&["./ultra", "x.fa"]), &mut err), Ok(true));
-        streamed.assign_settings();
-        let queue = (streamed.window_size + 2 * streamed.overlap) as u64 * streamed.windows as u64;
-        let with_queue = streamed.memory_usage_bytes().unwrap();
+    fn matrix_buffer_defaults_and_minimum() {
+        let mut s = Settings::new();
+        s.max_period = 100;
+        // 3p (the deletions' warm-up) + 2 + KEEP_MARGIN, 8 times
+        assert_eq!(s.stream_min_buffer(), 8 * (3 * 100 + 2 + 16));
+        assert_eq!(s.default_matrix_buffer(), (20000, BufferLimit::Floor));
+        s.max_period = 1000;
+        assert_eq!(s.default_matrix_buffer(), (2 * 8 * (3 * 1000 + 2 + 16), BufferLimit::Minimum));
+        s.matrix_buffer = 7;
+        s.assign_settings().unwrap();
+        assert_eq!(s.matrix_buffer as u64, s.stream_min_buffer());
+    }
 
-        let mut whole = Settings::new();
-        assert_eq!(whole.try_parse_input(&argv(&["./ultra", "-r", "x.fa"]), &mut err), Ok(true));
-        whole.assign_settings();
-        assert_eq!(whole.memory_usage_bytes(), Some(with_queue - queue));
+    #[test]
+    fn plan_thread_counts_thin_out_past_64() {
+        assert_eq!(plan_thread_counts(1), vec![1]);
+        assert_eq!(plan_thread_counts(64), (1..=64).collect::<Vec<_>>());
+        let c = plan_thread_counts(100);
+        assert_eq!(&c[62..], &[63, 64, 71, 79, 87, 96, 100]);
+    }
+
+    /// A short input is planned with fewer threads (one chunk of work each
+    /// is as fast), unless --force_threads.
+    #[test]
+    fn plan_threads_lowers_threads_for_short_inputs() {
+        let dir = std::env::temp_dir().join(format!("ultra_plan_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("short.fa");
+        std::fs::write(&path, format!(">a\n{}\n", "ACGT".repeat(5000))).unwrap();
+        let file = path.to_str().unwrap();
+        let mut s = Settings::new();
+        let mut err = String::new();
+        assert_eq!(s.try_parse_input(&argv(&["./ultra", "-t", "8", file]), &mut err), Ok(true));
+        s.assign_settings().unwrap();
+        assert!(s.plan_threads());
+        // As the C++: two chunks of 10,000 are as fast as more
+        assert_eq!((s.threads, s.threads_requested), (2, 8));
+        let mut s = Settings::new();
+        assert_eq!(s.try_parse_input(&argv(&["./ultra", "-t", "8", "--force_threads", file]), &mut err), Ok(true));
+        s.assign_settings().unwrap();
+        assert!(!s.plan_threads());
+        assert_eq!((s.threads, s.threads_requested), (8, 8));
+        assert!(s.stream_chunk > 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// -i / -d above i32::MAX are rejected instead of wrapping.
@@ -1991,35 +2518,37 @@ mod tests {
         assert_eq!(s.try_parse_input(&argv(&["./ultra", "-i", "2147483647", "x.fa"]), &mut err), Ok(true), "{err}");
     }
 
-    /// The two sizes, worked out by hand for the default model.
+    /// Measuring the input puts the offset back: /dev/stdin (here
+    /// /dev/fd/N) redirected from a file shares it with the reader's
+    /// descriptor, which used to find nothing left to read.
+    #[cfg(unix)]
     #[test]
-    fn memory_sizes_for_the_compact_matrix() {
-        let mut s = Settings::new();
-        let mut err = String::new();
-        assert_eq!(s.try_parse_input(&argv(&["./ultra", "-t", "3", "x.fa"]), &mut err), Ok(true));
-        s.assign_settings();
-        let text = s.memory_usage_string();
-        // 101 rows (max period 100, plus the background) of scores and of
-        // tracebacks over a 100,200-column window, plus 2 x 1,970 states,
-        // plus ten emission scores per window position (10 insertion and 10
-        // deletion states use the blocked kernel).
-        let per_thread: u64 = 2 * 101 * 100_200 + 2 * 1_970 + 10 * 100_200;
-        assert!(text.contains(&format!("DP matrix cells: {per_thread}\n")), "{text}");
-        // Four bytes each, three threads, plus 1,024 windows of 100,200 bytes.
-        let total = per_thread * 3 * 4 + 1_024 * 100_200;
-        assert!(text.contains(&format!("({total} bytes)")), "{text}");
+    fn sequence_lengths_leave_a_shared_offset_alone() {
+        use std::io::Read;
+        use std::os::unix::io::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("ultra_lengths_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("in.fa");
+        std::fs::write(&path, ">a\nACGT\n>b\nAC\nGT\nT\n").unwrap();
+        let mut f = std::fs::File::open(&path).unwrap();
+        let (lengths, truncated) = sequence_lengths(&format!("/dev/fd/{}", f.as_raw_fd()), 1e9);
+        assert_eq!((lengths, truncated), (vec![4, 5], false));
+        let mut rest = String::new();
+        f.read_to_string(&mut rest).unwrap();
+        assert!(rest.starts_with(">a"), "{rest:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn num_states_known_values() {
+    fn model_cells_known_values() {
         let mut s = Settings::new();
-        assert_eq!(s.calculate_num_states(), 1970);
+        assert_eq!(s.model_cells(), 1991.0);
         s.max_period = 5;
-        assert_eq!(s.calculate_num_states(), 17);
-        s.read_all = true;
-        assert_eq!(s.windows, 1024);
-        s.calculate_num_states();
-        assert_eq!(s.windows, -1);
+        assert_eq!(s.model_cells(), 26.0);
+        s.max_period = 50;
+        s.max_insert = 0;
+        s.max_delete = 0;
+        assert_eq!(s.model_cells(), 51.0);
     }
 
     #[test]
@@ -2143,7 +2672,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2156,16 +2684,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2198,7 +2726,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa -p 20 -i 3 -d 4",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2211,16 +2738,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 40000,
-"overlap": 20,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2253,7 +2780,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --at 0.3",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2266,16 +2792,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2308,7 +2834,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --acgt 0.1 0.2 0.3 0.4",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2321,16 +2846,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2363,7 +2888,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --acgt 0.3 0.2 0.2 0.3 --at 0.9",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2376,16 +2900,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2413,12 +2937,11 @@ mod tests {
 "####,
         ),
         (
-            &["./ultra", "ex.fa", "--win_size", "5000", "--overlap", "50"],
+            &["./ultra", "ex.fa", "--matrix_buffer", "5000"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
-"args": "./ultra ex.fa --win_size 5000 --overlap 50",
+"args": "./ultra ex.fa --matrix_buffer 5000",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2431,16 +2954,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 5000,
-"overlap": 50,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 5000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2468,12 +2991,11 @@ mod tests {
 "####,
         ),
         (
-            &["./ultra", "ex.fa", "-t", "4", "--windows", "100"],
+            &["./ultra", "ex.fa", "-t", "4", "--force_threads", "--stream_stats"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
-"args": "./ultra ex.fa -t 4 --windows 100",
+"args": "./ultra ex.fa -t 4 --force_threads --stream_stats",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2486,16 +3008,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 4,
-"window_size": 100000,
-"overlap": 100,
-"windows": 100,
+"force_threads": true,
+"threads_requested": 4,
+"matrix_buffer": 20000,
+"stream_stats": true,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2528,7 +3050,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --json -o out1",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "out1",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2541,16 +3062,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2583,7 +3104,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --bed --pval -o out2",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "out2",
 "pval": true,
 "p_value_loc": 4.272949,
@@ -2596,16 +3116,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2638,7 +3158,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --tsv --json --bed -o out3",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "out3",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2651,16 +3170,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2688,21 +3207,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "--json",
-                "--show_seq",
-                "--show_delta",
-                "--show_trace",
-                "--show_wid",
-                "--show_logo",
-            ],
+            &["./ultra", "ex.fa", "--json", "--show_seq", "--show_delta", "--show_trace", "--show_logo"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
-"args": "./ultra ex.fa --json --show_seq --show_delta --show_trace --show_wid --show_logo",
+"args": "./ultra ex.fa --json --show_seq --show_delta --show_trace --show_logo",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2715,16 +3224,16 @@ mod tests {
 "show_seq": true,
 "show_deltas": true,
 "show_trace": true,
-"show_wid": true,
 "show_logo_nums": true,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2757,7 +3266,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --suppress",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2770,16 +3278,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": true,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2812,7 +3320,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --mask m.fa --nmask",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2825,16 +3332,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": true,
 "mask_file": "m.fa",
 "mask_with_n": true,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2862,21 +3369,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "-s",
-                "-20.5",
-                "--min_length",
-                "15",
-                "--min_unit",
-                "3",
-            ],
+            &["./ultra", "ex.fa", "-s", "-20.5", "--min_length", "15", "--min_unit", "3"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
 "args": "./ultra ex.fa -s -20.5 --min_length 15 --min_unit 3",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2889,16 +3386,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -20.500000,
 "min_length": 15,
 "min_units": 3,
@@ -2926,15 +3423,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra", "ex.fa", "-m", "0.8", "--decay", "0.9", "--nr", "0.02", "--rn", "0.1", "--ri", "0.03",
-                "--rd", "0.04", "--ii", "0.05", "--dd", "0.06",
-            ],
+            &["./ultra", "ex.fa", "-m", "0.8", "--decay", "0.9", "--nr", "0.02", "--rn", "0.1", "--ri", "0.03", "--rd", "0.04", "--ii", "0.05", "--dd", "0.06"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
 "args": "./ultra ex.fa -m 0.8 --decay 0.9 --nr 0.02 --rn 0.1 --ri 0.03 --rd 0.04 --ii 0.05 --dd 0.06",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -2947,16 +3440,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -2989,7 +3482,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --no_split",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3002,16 +3494,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3039,23 +3531,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "--max_split",
-                "5",
-                "--split_threshold",
-                "2.25",
-                "--split_depth",
-                "7",
-                "--min_split_window",
-                "20",
-            ],
+            &["./ultra", "ex.fa", "--max_split", "5", "--split_threshold", "2.25", "--split_depth", "7", "--min_split_window", "20"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
 "args": "./ultra ex.fa --max_split 5 --split_threshold 2.25 --split_depth 7 --min_split_window 20",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3068,16 +3548,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3110,7 +3590,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa -r",
 "in_file": "ex.fa",
-"read_all": true,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3123,16 +3602,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": -1,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3165,7 +3644,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --max_consensus 50",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3178,16 +3656,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3220,7 +3698,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --pval_loc=2.5 --pval_scale=1.5",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 2.500000,
@@ -3233,16 +3710,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3275,7 +3752,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa -p 5",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3288,16 +3764,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 50000,
-"overlap": 5,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3330,7 +3806,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa -p 12 -i 2 -d 2",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3343,16 +3818,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 120000,
-"overlap": 12,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3380,29 +3855,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "--minlen",
-                "7",
-                "--minunit",
-                "4",
-                "--winsize",
-                "3000",
-                "--maxsplit",
-                "3",
-                "--splitval",
-                "1.5",
-                "--splitdepth",
-                "9",
-                "--minsplitwin",
-                "30",
-            ],
+            &["./ultra", "ex.fa", "--minlen", "7", "--minunit", "4", "--maxsplit", "3", "--splitval", "1.5", "--splitdepth", "9", "--minsplitwin", "30"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
-"args": "./ultra ex.fa --minlen 7 --minunit 4 --winsize 3000 --maxsplit 3 --splitval 1.5 --splitdepth 9 --minsplitwin 30",
+"args": "./ultra ex.fa --minlen 7 --minunit 4 --maxsplit 3 --splitval 1.5 --splitdepth 9 --minsplitwin 30",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3415,16 +3872,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 3000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 7,
 "min_units": 4,
@@ -3457,7 +3914,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa --at 0.333333",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3470,16 +3926,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 100,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3507,23 +3963,11 @@ mod tests {
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "-s",
-                "1e2",
-                "-t",
-                "0x2",
-                "--windows",
-                "010",
-                "--overlap",
-                "33",
-            ],
+            &["./ultra", "ex.fa", "-s", "1e2", "-t", "0x2"],
             r####"{"Version": "@VERSION@", 
 "Parameters": {
-"args": "./ultra ex.fa -s 1e2 -t 0x2 --windows 010 --overlap 33",
+"args": "./ultra ex.fa -s 1e2 -t 0x2",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3536,16 +3980,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
-"threads": 2,
-"window_size": 100000,
-"overlap": 33,
-"windows": 8,
+"threads": 1,
+"force_threads": false,
+"threads_requested": 2,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": 100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3578,7 +4022,6 @@ mod tests {
 "Parameters": {
 "args": "./ultra ex.fa -p 50 -i 0 -d 0 --nosplit",
 "in_file": "ex.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -3591,16 +4034,16 @@ mod tests {
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 100000,
-"overlap": 50,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -3633,298 +4076,270 @@ mod tests {
         (
             &["./ultra", "ex.fa", "--mem"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 197394000
+Model: periods up to 100, 1991 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 0.83 GB (892180800 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "5"],
             r####"----------------------------
-Maximum repeat period: 5
-Number of model states: 17
-Total sequence window size: 50010
-DP matrix cells: 850170
+Model: periods up to 5, 26 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: (54610920 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.7 MB (88 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.7 MB to 257.7 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "10", "-i", "2", "-d", "3"],
             r####"----------------------------
-Maximum repeat period: 10
-Number of model states: 46
-Total sequence window size: 100020
-DP matrix cells: 4600920
+Model: periods up to 10, 52 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 0.11 GB (120824160 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.7 MB (88 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.7 MB to 257.7 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "30"],
             r####"----------------------------
-Maximum repeat period: 30
-Number of model states: 500
-Total sequence window size: 30060
-DP matrix cells: 15030000
+Model: periods up to 30, 521 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: (90901440 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 5.5 MB (288 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 5.5 MB to 261.5 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "150"],
             r####"----------------------------
-Maximum repeat period: 150
-Number of model states: 3020
-Total sequence window size: 75300
-DP matrix cells: 227406000
+Model: periods up to 150, 3041 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 0.92 GB (986731200 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 23.8 MB (1248 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 23.9 MB to 279.9 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "300", "-i", "0", "-d", "0"],
             r####"----------------------------
-Maximum repeat period: 300
-Number of model states: 300
-Total sequence window size: 300600
-DP matrix cells: 90180000
+Model: periods up to 300, 301 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 0.62 GB (668534400 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 45.9 MB (2408 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 46.0 MB to 302.0 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "3000", "-i", "0", "-d", "0"],
             r####"----------------------------
-Maximum repeat period: 3000
-Number of model states: 3000
-Total sequence window size: 306000
-DP matrix cells: 918000000
+Model: periods up to 3000, 3001 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 3.71 GB (3985344000 bytes)
+Matrix buffer: 48304 columns (default: 2 x the smallest the model allows, 24152)
+Matrix per thread: 1.08 GB (24008 bytes per column)
+Paths kept per thread inside satellite arrays: up to 4.32 GB
+Estimated memory: 1.08 GB to 5.40 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "5000", "-i", "0", "-d", "0"],
             r####"----------------------------
-Maximum repeat period: 5000
-Number of model states: 5000
-Total sequence window size: 260000
-DP matrix cells: 1300000000
+Model: periods up to 5000, 5001 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 5.09 GB (5466240000 bytes)
+Matrix buffer: 80304 columns (default: 2 x the smallest the model allows, 40152)
+Matrix per thread: 2.99 GB (40008 bytes per column)
+Paths kept per thread inside satellite arrays: up to 11.97 GB
+Estimated memory: 2.99 GB to 14.96 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "10000", "-i", "0", "-d", "0"],
             r####"----------------------------
-Maximum repeat period: 10000
-Number of model states: 10000
-Total sequence window size: 270000
-DP matrix cells: 2700000000
+Model: periods up to 10000, 10001 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 10.32 GB (11076480000 bytes)
+Matrix buffer: 160304 columns (default: 2 x the smallest the model allows, 80152)
+Matrix per thread: 11.94 GB (80008 bytes per column)
+Paths kept per thread inside satellite arrays: up to 47.78 GB
+Estimated memory: 11.95 GB to 59.72 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-t", "4"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 197394000
+Model: periods up to 100, 1991 states
 Threads: 4
-Sequence window queue length: 1024
-Total size: 3.04 GB (3260908800 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 87.8 MB to 1.09 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
-            &["./ultra", "ex.fa", "--mem", "--windows", "10"],
+            &["./ultra", "ex.fa", "--mem", "--matrix_buffer", "10"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 197394000
+Model: periods up to 100, 1991 states
 Threads: 1
-Sequence window queue length: 10
-Total size: 0.74 GB (790578000 bytes)
+Matrix buffer: 2544 columns (set with --matrix_buffer)
+Matrix per thread: 2.1 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 2.1 MB to 258.1 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-r"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 100200
-DP matrix cells: 197394000
+Model: periods up to 100, 1991 states
 Threads: 1
-Sequence window queue length: 18446744073709551615
-Total size: 0.74 GB (789475800 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
-            &["./ultra", "ex.fa", "--mem", "--win_size", "777", "--overlap", "7"],
+            &["./ultra", "ex.fa", "--mem", "--matrix_buffer", "777777"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 1970
-Total sequence window size: 791
-DP matrix cells: 1558270
+Model: periods up to 100, 1991 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: (7043064 bytes)
+Matrix buffer: 777777 columns (set with --matrix_buffer)
+Matrix per thread: 629.0 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 2.34 GB
+Estimated memory: 630.5 MB to 2.96 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "2"],
             r####"----------------------------
-Maximum repeat period: 2
-Number of model states: 2
-Total sequence window size: 20004
-DP matrix cells: 40008
+Model: periods up to 2, 5 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: (20644128 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.2 MB (64 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.3 MB to 257.3 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "1", "-i", "0", "-d", "0"],
             r####"----------------------------
-Maximum repeat period: 1
-Number of model states: 1
-Total sequence window size: 10002
-DP matrix cells: 10002
+Model: periods up to 1, 2 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: (10282056 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 313 KB (16 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 352 KB to 256.3 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "--mem",
-                "-t",
-                "3",
-                "--windows",
-                "5",
-                "-p",
-                "7",
-                "-i",
-                "1",
-                "-d",
-                "20",
-            ],
+            &["./ultra", "ex.fa", "--mem", "-t", "3", "--matrix_buffer", "5", "-p", "7", "-i", "1", "-d", "20"],
             r####"----------------------------
-Maximum repeat period: 7
-Number of model states: 27
-Total sequence window size: 70014
-DP matrix cells: 1890378
+Model: periods up to 7, 35 states
 Threads: 3
-Sequence window queue length: 5
-Total size: (23034606 bytes)
+Matrix buffer: 312 columns (set with --matrix_buffer)
+Matrix per thread: 32 KB (104 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.05 GB to 1.80 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-p", "100", "-i", "100", "-d", "100"],
             r####"----------------------------
-Maximum repeat period: 100
-Number of model states: 9802
-Total sequence window size: 50200
-DP matrix cells: 492060400
+Model: periods up to 100, 10001 states
 Threads: 1
-Sequence window queue length: 1024
-Total size: 1.88 GB (2019646400 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.3 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.3 MB to 272.3 MB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
         (
-            &[
-                "./ultra",
-                "ex.fa",
-                "--mem",
-                "-p",
-                "40",
-                "-i",
-                "50",
-                "-d",
-                "3",
-                "--win_size",
-                "99999",
-                "-t",
-                "8",
-            ],
+            &["./ultra", "ex.fa", "--mem", "-p", "40", "-i", "50", "-d", "3", "-t", "8"],
             r####"----------------------------
-Maximum repeat period: 40
-Number of model states: 892
-Total sequence window size: 100079
-DP matrix cells: 89270468
+Model: periods up to 40, 935 states
 Threads: 8
-Sequence window queue length: 1024
-Total size: 2.76 GB (2959135872 bytes)
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 7.0 MB (368 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 141.4 MB to 2.14 GB
 ----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
 ============================
 "####,
         ),
@@ -3934,11 +4349,7 @@ Total size: 2.76 GB (2959135872 bytes)
         (&["./ultra", "--help"], "Help", r####""####),
         (&["./ultra", "-h"], "Help", r####""####),
         (&["./ultra", "ex.fa", "--mem", "-h"], "Help", r####""####),
-        (
-            &["./ultra", "--version"],
-            "Extras",
-            r####"The following argument was not expected: --version"####,
-        ),
+        (&["./ultra", "--version"], "Version", r####""####),
         (
             &["./ultra", "--bogus"],
             "Extras",
@@ -4124,19 +4535,19 @@ Total size: 2.76 GB (2959135872 bytes)
         (
             &["./ultra", "ex.fa", "--mem", "--windows", "-1"],
             "Fail",
-            r####"--windows must be at least as large as --threads
+            r####"--windows was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --windows from the command line.
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--windows", "0", "-t", "1"],
             "Fail",
-            r####"--windows must be at least as large as --threads
+            r####"--windows was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --windows from the command line.
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-t", "2", "--windows", "1"],
             "Fail",
-            r####"--windows must be at least as large as --threads
+            r####"--windows was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --windows from the command line.
 "####,
         ),
         (
@@ -4155,8 +4566,7 @@ Total size: 2.76 GB (2959135872 bytes)
             r####"--period: At Most 1 required but received 2"####,
         ),
         (
-            &[
-                "./ultra",
+            &["./ultra",
                 "ex.fa",
                 "--mem",
                 "--winsize",
@@ -4166,13 +4576,15 @@ Total size: 2.76 GB (2959135872 bytes)
                 "-p",
                 "3",
             ],
-            "Ok",
-            r####""####,
+            "Fail",
+            r####"--winsize is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
+"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--winsize", "abc"],
-            "Exc",
-            r####"Could not convert:  = abc"####,
+            "Fail",
+            r####"--winsize is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
+"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--minlen", "abc"],
@@ -4253,12 +4665,13 @@ Total size: 2.76 GB (2959135872 bytes)
         (
             &["./ultra", "ex.fa", "--mem", "--pval_loc"],
             "Exc",
-            r####"Could not convert: --pval_loc = true"####,
+            r####"--pval_loc: 1 required FLOAT missing"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--pval_loc", "--pval_loc"],
             "Exc",
-            r####"Could not convert: --pval_loc = true,true"####,
+            // The C++ takes the second --pval_loc for the value
+            r####"--pval_loc: 1 required FLOAT missing"####,
         ),
         (&["./ultra", "ex.fa", "--mem", "--pval_loc=1"], "Ok", r####""####),
         (
@@ -4333,25 +4746,25 @@ Total size: 2.76 GB (2959135872 bytes)
             // Upstream 1.2.2 accepts this sum of 0.4 (integer abs()).
             &["./ultra", "ex.fa", "--mem", "--acgt", "0.1", "0.1", "0.1", "0.1"],
             "Fail",
-            r####"--acgt arguments must sum to 1.0 ± 0.001
+            r####"--acgt arguments must sum to 1.0 +/- 0.001
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--acgt", "0.9", "0.9", "0.9", "0.9"],
             "Fail",
-            r####"--acgt arguments must sum to 1.0 ± 0.001
+            r####"--acgt arguments must sum to 1.0 +/- 0.001
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--acgt", "1", "1", "1", "1"],
             "Fail",
-            r####"--acgt arguments must sum to 1.0 ± 0.001
+            r####"--acgt arguments must sum to 1.0 +/- 0.001
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--acgt", "0", "0", "0", "0"],
             "Fail",
-            r####"--acgt arguments must sum to 1.0 ± 0.001
+            r####"--acgt arguments must sum to 1.0 +/- 0.001
 "####,
         ),
         (
@@ -4435,8 +4848,7 @@ Total size: 2.76 GB (2959135872 bytes)
 "####,
         ),
         (
-            &[
-                "./ultra",
+            &["./ultra",
                 "ex.fa",
                 "--mem",
                 "--json",
@@ -4445,8 +4857,9 @@ Total size: 2.76 GB (2959135872 bytes)
                 "--showlogo",
                 "--showwid",
             ],
-            "Ok",
-            r####""####,
+            "Fail",
+            r####"--showwid was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --showwid from the command line.
+"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--nmask"],
@@ -4462,25 +4875,27 @@ Total size: 2.76 GB (2959135872 bytes)
         (
             &["./ultra", "ex.fa", "--mem", "--win_size", "5", "-p", "10"],
             "Fail",
-            r####"--win_size cannot be smaller than --period
+            r####"--win_size is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
 "####,
         ),
         // The C++ accepts this and then misbehaves; the port rejects it.
         (
             &["./ultra", "ex.fa", "--mem", "--win_size", "-5", "-p", "10"],
             "Fail",
-            r####"--win_size must be at least 1
+            r####"--win_size is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
 "####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--win_size", "-1", "-p", "10"],
-            "Ok",
-            r####""####,
+            "Fail",
+            r####"--win_size is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
+"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--win_size", "10", "-p", "10"],
-            "Ok",
-            r####""####,
+            "Fail",
+            r####"--win_size is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.
+"####,
         ),
         (
             &["./ultra", "ex.fa", "--mem", "-m", "0"],
@@ -4629,11 +5044,7 @@ Total size: 2.76 GB (2959135872 bytes)
             r####""####,
         ),
         (&["./ultra", "ex.fa", "--mem", "--readall", "-r"], "Ok", r####""####),
-        (
-            &["./ultra", "ex.fa", "--mem", "--read_all=false", "--readall"],
-            "Ok",
-            r####""####,
-        ),
+        (&["./ultra", "ex.fa", "--mem", "--read_all=false", "--readall"], "Ok", r####""####),
         (
             &["./ultra", "ex.fa", "--mem", "--max_consensus", "-1"],
             "Ok",
@@ -4662,12 +5073,17 @@ Total size: 2.76 GB (2959135872 bytes)
         ),
         (
             &["./ultra", "ex.fa", "--mem", "--overlap", "abc"],
-            "Exc",
-            r####"Could not convert: --overlap = abc"####,
+            "Fail",
+            r####"--overlap was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --overlap from the command line.
+"####,
         ),
         // The C++ accepts this and then panics; the port rejects it.
-        (&["./ultra", "ex.fa", "--mem", "--overlap", "-7"], "Fail", r####"--overlap must be at least 0
-"####),
+        (
+            &["./ultra", "ex.fa", "--mem", "--overlap", "-7"],
+            "Fail",
+            r####"--overlap was removed in ULTRA 1.4: each sequence is now analyzed as one continuous stream instead of overlapping windows. Remove --overlap from the command line.
+"####,
+        ),
         (
             &["./ultra", "ex.fa", "--mem", "--min_split_window", "abc"],
             "Exc",

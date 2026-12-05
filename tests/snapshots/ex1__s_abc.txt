@@ -1,5 +1,5 @@
 command: ultra in.fa -s abc
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: Could not convert: --score = abc
+Could not convert: --score = abc

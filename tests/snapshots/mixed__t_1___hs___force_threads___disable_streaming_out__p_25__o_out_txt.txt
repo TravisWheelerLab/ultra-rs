@@ -1,0 +1,27 @@
+command: ultra in.fa -t 1 --hs --force_threads --disable_streaming_out -p 25 -o out.txt
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.0596 (831 / 13934)
+==== stderr ====
+----------------------------
+Model: periods up to 25, 416 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 4.7 MB (248 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 4.8 MB to 260.8 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.txt ====
+SeqID	Start	End	Period	Score	Consensus	#Subrepeats	SubrepeatStarts	SubrepeatConsensi
+seq0	1832	1995	6	137.841797	CGGCGT	1	0	CGGCGT
+seq0	2630	2656	2	19.917969	CG	1	0	CG
+seq1	864	942	7	73.321289	ACCCGTT	1	0	ACCCGTT
+seq1	1386	1406	6	9.100586	ACTCAG	1	0	ACTCAG
+seq1	5273	5295	6	11.821289	ATTTGT	1	0	ATTTGT
+seq2	3027	3358	7	352.017578	AGGCCTC	2	0,158	CTGTTGG,AGGCCTC
+seq3	843	941	3	107.999023	ACT	1	0	ACT
+seq3	1067	1160	3	90.236328	GTT	1	0	GTT

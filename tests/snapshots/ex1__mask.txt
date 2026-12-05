@@ -1,5 +1,5 @@
 command: ultra in.fa --mask
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: --mask: 1 required TEXT missing
+--mask: 1 required TEXT missing

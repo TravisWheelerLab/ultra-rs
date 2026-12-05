@@ -1,0 +1,224 @@
+command: ultra in.fa -t 1 --hs --force_threads --json -o out.json
+status: 0
+==== stdout ====
+----------------------------
+Annotation Coverage: 0.2166 (9042 / 41752)
+==== stderr ====
+----------------------------
+Model: periods up to 100, 1991 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 16.2 MB (848 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 16.2 MB to 272.2 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================
+==== file out.json ====
+{"Repeats": [
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 1573,
+"Length": 1912,
+"Period": 47,
+"Score": 1466.015625,
+"Consensus": "AAAGCCCCGGCCCCCTTCGTACACTGTCATTTTTATTCCCTATGGGC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 5084,
+"Length": 79,
+"Period": 3,
+"Score": 75.477539,
+"Consensus": "ACG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 6831,
+"Length": 21,
+"Period": 1,
+"Score": 12.733398,
+"Consensus": "A"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 7141,
+"Length": 270,
+"Period": 21,
+"Score": 241.731445,
+"Consensus": "AAGGTATATTCCCACATCTAT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 8375,
+"Length": 58,
+"Period": 9,
+"Score": 47.189453,
+"Consensus": "ATCCGTGTT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 8437,
+"Length": 959,
+"Period": 60,
+"Score": 788.712891,
+"Consensus": "AACGGGCAGCCTAGTCCCGATGCCCAATTGAAGCCGCTACAGATTGGCTTGTCTAGTACC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 10061,
+"Length": 543,
+"Period": 33,
+"Score": 318.526367,
+"Consensus": "AAAGCGATTCACCTGGGTAGCGTTGGTCCACCT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 12288,
+"Length": 36,
+"Period": 6,
+"Score": 13.827148,
+"Consensus": "AATCAC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 12323,
+"Length": 1577,
+"Period": 47,
+"Score": 1112.607422,
+"Consensus": "AACCATACTAATGTTCGCCTCCGGTTGAGCGCCTTAGTTGGGCCTTT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 15012,
+"Length": 135,
+"Period": 5,
+"Score": 126.992188,
+"Consensus": "ACATC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 15794,
+"Length": 217,
+"Period": 60,
+"Score": 119.414062,
+"Consensus": "AAAAAGCGCCGGAGCAGGCCACACCTTTACCGCTTCCCCGTCGACGTTTAGGGCCAAGGG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 17714,
+"Length": 101,
+"Period": 9,
+"Score": 108.137695,
+"Consensus": "AACTACGGT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 17815,
+"Length": 91,
+"Period": 3,
+"Score": 84.815430,
+"Consensus": "CCT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 18954,
+"Length": 114,
+"Period": 6,
+"Score": 119.204102,
+"Consensus": "ATGCTG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 21439,
+"Length": 170,
+"Period": 9,
+"Score": 149.588867,
+"Consensus": "ATGGTTGCT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 23916,
+"Length": 62,
+"Period": 5,
+"Score": 60.489258,
+"Consensus": "AAATG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 25629,
+"Length": 62,
+"Period": 2,
+"Score": 59.625977,
+"Consensus": "CT",
+"SubRepeats": [{"Start": 0,
+"Consensus": "CT"},
+{"Start": 35,
+"Consensus": "AA"}]},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 27433,
+"Length": 93,
+"Period": 7,
+"Score": 93.543945,
+"Consensus": "AAGATCG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 29310,
+"Length": 153,
+"Period": 9,
+"Score": 146.191406,
+"Consensus": "ATATATTTC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 31419,
+"Length": 216,
+"Period": 7,
+"Score": 213.704102,
+"Consensus": "ATGGGGT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 33856,
+"Length": 198,
+"Period": 6,
+"Score": 202.010742,
+"Consensus": "AAGCGT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 35712,
+"Length": 127,
+"Period": 4,
+"Score": 109.033203,
+"Consensus": "ATGT"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 35837,
+"Length": 55,
+"Period": 5,
+"Score": 49.476562,
+"Consensus": "CGTGG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 36313,
+"Length": 498,
+"Period": 60,
+"Score": 411.968750,
+"Consensus": "AAAGTCAGAGATTCCGCCCAATTTTCCAGACCAACAAGGAGAATGAGACACTTGAGAGGG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 36751,
+"Length": 1019,
+"Period": 61,
+"Score": 707.042969,
+"Consensus": "AAAGTCAGGAGATTCCGCCCAATTTTCCAGACCAACAAGGAGAATGAGACACTTGAGAGGG"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 39101,
+"Length": 105,
+"Period": 15,
+"Score": 75.927734,
+"Consensus": "AAAGTCCTATAATGC"},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 39206,
+"Length": 36,
+"Period": 2,
+"Score": 22.970703,
+"Consensus": "GG",
+"SubRepeats": [{"Start": 0,
+"Consensus": "GG"},
+{"Start": 21,
+"Consensus": "CG"}]},
+
+{"SequenceName": "seq0 synthetic sequence 0",
+"Start": 41554,
+"Length": 198,
+"Period": 6,
+"Score": 232.506836,
+"Consensus": "CTTTTT"}]
+}
+\ no newline at end

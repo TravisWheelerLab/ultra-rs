@@ -1,0 +1,5 @@
+command: ultra in.fa --winsize=100
+status: 2
+==== stdout ====
+==== stderr ====
+--winsize is no longer supported: in ULTRA 1.3 it set the length of the overlapping windows a sequence was cut into, which no longer exist.

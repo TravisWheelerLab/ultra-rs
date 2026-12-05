@@ -2,4 +2,4 @@ command: ultra
 status: 2
 ==== stdout ====
 ==== stderr ====
-Input file required.
+Input file required. Run 'ultra --help' for usage.

@@ -1,22 +1,10 @@
 command: ultra in.fa -p 3 --json
 status: 0
 ==== stdout ====
-----------------------------
-Maximum repeat period: 3
-Number of model states: 5
-Total sequence window size: 30006
-DP matrix cells: 540118
-Threads: 1
-Sequence window queue length: 1024
-Total size: (32886616 bytes)
-----------------------------
-*Actual memory usage will be slightly greater due to output repeat queue and repeat split matrices
-============================
 {"Version": "@VERSION@", 
 "Parameters": {
 "args": "ultra in.fa -p 3 --json",
 "in_file": "in.fa",
-"read_all": false,
 "out_file": "",
 "pval": false,
 "p_value_loc": 4.272949,
@@ -29,16 +17,16 @@ Total size: (32886616 bytes)
 "show_seq": false,
 "show_deltas": false,
 "show_trace": false,
-"show_wid": false,
 "show_logo_nums": false,
 "suppress_out": false,
 "produce_mask": false,
 "mask_file": "",
 "mask_with_n": false,
 "threads": 1,
-"window_size": 30000,
-"overlap": 3,
-"windows": 1024,
+"force_threads": false,
+"threads_requested": 1,
+"matrix_buffer": 20000,
+"stream_stats": false,
 "min_score": -100.000000,
 "min_length": 10,
 "min_units": 2,
@@ -68,64 +56,75 @@ Total size: (32886616 bytes)
 "Start": 60,
 "Length": 21,
 "Period": 3,
-"Score": 5.012436,
+"Score": 5.015625,
 "Consensus": "TTT"},
 
 {"SequenceName": "80_AT",
 "Start": 413,
 "Length": 20,
 "Period": 2,
-"Score": 5.246902,
+"Score": 5.250000,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 899,
 "Length": 28,
 "Period": 2,
-"Score": 5.026392,
+"Score": 5.031250,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 2248,
 "Length": 43,
 "Period": 2,
-"Score": 8.314938,
+"Score": 8.322266,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 3070,
 "Length": 30,
 "Period": 1,
-"Score": 6.287586,
+"Score": 6.291992,
 "Consensus": "T"},
 
 {"SequenceName": "80_AT",
 "Start": 3732,
 "Length": 23,
 "Period": 3,
-"Score": 4.903801,
+"Score": 4.907227,
 "Consensus": "ATT"},
 
 {"SequenceName": "80_AT",
 "Start": 4557,
 "Length": 33,
 "Period": 3,
-"Score": 7.168018,
+"Score": 7.172852,
 "Consensus": "AAT"},
 
 {"SequenceName": "80_AT",
 "Start": 5658,
 "Length": 20,
 "Period": 2,
-"Score": 5.352585,
+"Score": 5.357422,
 "Consensus": "AT"},
 
 {"SequenceName": "80_AT",
 "Start": 8417,
 "Length": 711,
 "Period": 2,
-"Score": 98.258469,
+"Score": 98.352539,
 "Consensus": "AA"}]
 }----------------------------
 Annotation Coverage: 0.0949 (929 / 9791)
 ==== stderr ====
+----------------------------
+Model: periods up to 3, 10 states
+Threads: 1
+Matrix buffer: 20000 columns (default: at least 20000 columns)
+Matrix per thread: 1.4 MB (72 bytes per column)
+Paths kept per thread inside satellite arrays: up to 256.0 MB
+Estimated memory: 1.4 MB to 257.4 MB
+----------------------------
+*Most sequence needs about the low end (plus some MB for the program); long satellite arrays can take up to the high end
+*Results can depend on the matrix buffer and threads only inside repeats whose paths outgrow the memory kept for them (forced commits, counted by --stream_stats); a larger buffer uses more memory, not more time
+============================

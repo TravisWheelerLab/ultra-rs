@@ -3,13 +3,14 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
+use ultra_repeats::error::UltraError;
 use ultra_repeats::cli::{
     large_tune_settings, medium_tune_settings, small_tune_settings, tune_settings_for_path,
     Settings, USAGE_ERROR_CODE,
 };
 use ultra_repeats::mask::output_masked_fasta;
 use ultra_repeats::ultra::Ultra;
-use ultra_repeats::writers::{fmt_f, fmt_g, on_write_error};
+use ultra_repeats::writers::{fmt_f, fmt_g, note_closed_stdout, on_write_error, StdoutChecked};
 
 /// `println!` that ends the program quietly on a closed pipe (and reports
 /// other write errors) instead of panicking; see `writers::on_write_error`.
@@ -24,7 +25,33 @@ macro_rules! say {
 /// dropped, so its buffered output is not written after the error.
 fn run(ultra: &mut Ultra) {
     if let Err(e) = ultra.analyze_file().and_then(|()| ultra.output_repeats(true)) {
+        // (an error reading the input)
+        if let Some(u) = e.get_ref().and_then(|r| r.downcast_ref::<UltraError>()) {
+            fail(u.clone(), 255);
+        }
         on_write_error(&e);
+    }
+}
+
+/// Ends the program with an error from the library (C++ `main` catching an
+/// `UltraError`), as `code`.
+fn fail(e: UltraError, code: i32) -> ! {
+    let _ = io::stdout().flush();
+    eprintln!("{e}");
+    std::process::exit(code)
+}
+
+/// `Ultra::new`, or the error and exit status 255 (as for the files it
+/// cannot open).
+fn new_ultra(settings: &Settings) -> Ultra {
+    Ultra::new(settings).unwrap_or_else(|e| fail(e, 255))
+}
+
+/// `Settings::assign_settings`, or the error and the status of a usage
+/// error.
+fn assign(settings: &mut Settings) {
+    if let Err(e) = settings.assign_settings() {
+        fail(e, USAGE_ERROR_CODE);
     }
 }
 
@@ -37,14 +64,42 @@ fn main_wrapper(argv: &[String]) -> i32 {
         exit(USAGE_ERROR_CODE);
     }
 
-    settings.assign_settings();
-    if let Err(e) = settings.print_memory_usage() {
+    assign(&mut settings);
+    // Before anything is printed or written (the check does not open a pipe,
+    // which could upset its writer)
+    if !settings.show_memory && !settings.in_file.is_empty() && !input_readable(&settings.in_file) {
+        let _ = io::stdout().flush();
+        eprintln!("Unable to open file: {}", settings.in_file);
+        exit(255);
+    }
+    // Opened before the analysis, so that a bad mask path fails at once
+    let mut mask_out = None;
+    if !settings.show_memory && settings.produce_mask {
+        match File::create(&settings.mask_file) {
+            Ok(f) => mask_out = Some(f),
+            Err(_) => {
+                let _ = io::stdout().flush();
+                eprintln!("Unable to open mask file {}", settings.mask_file);
+                exit(255);
+            }
+        }
+    }
+    if !settings.tune {
+        settings.plan_threads();
+    }
+    let printed = if settings.show_memory {
+        settings.print_memory_usage(&mut StdoutChecked)
+    } else {
+        let _ = io::stdout().flush();
+        settings.print_memory_usage(&mut io::stderr().lock())
+    };
+    if let Err(e) = printed {
         on_write_error(&e);
     }
     if settings.show_memory {
         exit(0);
     }
-    check_memory(&mut settings);
+    check_memory(&settings);
 
     // Tuning stuff.
     let mut coverage: Vec<u64> = Vec::new();
@@ -78,7 +133,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             if !search_setting.parse_multi_input(argv, arg_string) {
                 exit(USAGE_ERROR_CODE);
             }
-            search_setting.assign_settings();
+            assign(&mut search_setting);
             // The search runs write nothing, so they must not open (and so
             // empty) the -o file, as the C++ did.
             search_setting.out_file.clear();
@@ -98,7 +153,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             search_setting.bpaf_out = false;
 
             // We first get the normal coverage
-            let mut ultra = Ultra::new(&search_setting);
+            let mut ultra = new_ultra(&search_setting);
             run(&mut ultra);
             seq_length = reader_total_seq_length(&ultra);
             let cvg_tmp = ultra.coverage();
@@ -107,7 +162,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             drop(ultra);
 
             // Next we get our shuffled coverage
-            let mut ultra = Ultra::new(&search_setting);
+            let mut ultra = new_ultra(&search_setting);
             ultra.shuffle_sequence = true;
             run(&mut ultra);
             let cvg_tmp = ultra.coverage();
@@ -156,7 +211,7 @@ fn main_wrapper(argv: &[String]) -> i32 {
             if !settings.parse_multi_input(argv, &param_strings[best]) {
                 exit(USAGE_ERROR_CODE);
             }
-            settings.assign_settings();
+            assign(&mut settings);
         } else {
             say!(
                 "No parameters found within FDR limit ({}).",
@@ -171,12 +226,15 @@ fn main_wrapper(argv: &[String]) -> i32 {
     }
 
     // Perform the actual run
-    let mut ultra = Ultra::new(&settings);
+    let mut ultra = new_ultra(&settings);
     run(&mut ultra);
     let true_coverage: u64 = ultra.coverage();
-    // Check to see if we are making a masked file
-    if settings.produce_mask {
-        write_mask(&settings, &mut ultra);
+    if let Some(f) = mask_out.take() {
+        write_mask(&settings, f, &mut ultra);
+    }
+    if reader_total_seq_length(&ultra) == 0 {
+        let _ = io::stdout().flush();
+        eprintln!("Warning: no sequence found in {}", settings.in_file);
     }
     if !settings.disable_summary {
         seq_length = reader_total_seq_length(&ultra);
@@ -203,12 +261,16 @@ fn main_wrapper(argv: &[String]) -> i32 {
         settings.bed_out = false;
         settings.bpaf_out = false;
         settings.out_file = String::new();
-        let mut ultra = Ultra::new(&settings);
+        let mut ultra = new_ultra(&settings);
         ultra.shuffle_sequence = true;
         run(&mut ultra);
         let shuff_coverage = ultra.coverage();
-        let fdr: f32 = shuff_coverage as f32 / true_coverage as f32;
-        say!("Estimated false discovery rate: {}", fmt_g(fdr as f64));
+        if true_coverage == 0 {
+            say!("Estimated false discovery rate: undefined (no repeats found)");
+        } else {
+            let fdr: f32 = shuff_coverage as f32 / true_coverage as f32;
+            say!("Estimated false discovery rate: {}", fmt_g(fdr as f64));
+        }
         // The C++ never deletes this instance.
         drop(ultra);
     }
@@ -225,18 +287,21 @@ fn reader_total_seq_length(ultra: &Ultra) -> u64 {
         .total_seq_length
 }
 
-/// The masked FASTA output of `main`. If the mask file cannot be opened this
-/// prints an error and exits with status 255; upstream 1.2.2 passes the null
-/// `FILE *` on and crashes.
-fn write_mask(settings: &Settings, ultra: &mut Ultra) {
-    let f = match File::create(&settings.mask_file) {
-        Ok(f) => f,
-        Err(_) => {
-            let _ = io::stdout().flush();
-            eprintln!("Unable to open mask file {}", settings.mask_file);
-            std::process::exit(255);
-        }
-    };
+/// Whether the input can be read: it exists, is not a directory, and (for a
+/// regular file) opens. A pipe is not opened here: that would take from what
+/// the reader is to read.
+fn input_readable(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => false,
+        Ok(m) if m.is_file() => File::open(path).is_ok(),
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// The masked FASTA output of `main`, to the mask file opened before the
+/// analysis.
+fn write_mask(settings: &Settings, f: File, ultra: &mut Ultra) {
     let mut w = BufWriter::new(f);
     let result = output_masked_fasta(
         &settings.in_file,
@@ -252,29 +317,39 @@ fn write_mask(settings: &Settings, ultra: &mut Ultra) {
     }
 }
 
-/// Physical memory in bytes, where the system says (Linux `/proc/meminfo`).
+/// Physical memory in bytes, where the system says (Linux `/proc/meminfo`,
+/// macOS `sysctl hw.memsize`).
 fn physical_memory() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
-    kb.checked_mul(1024)
+    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+        let kb = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+        return kb.checked_mul(1024);
+    }
+    // macOS: `sysctl -n hw.memsize` prints the bytes
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        return String::from_utf8(out.stdout).ok()?.trim().parse().ok();
+    }
+    None
 }
 
-/// Stop with a message when the settings need more memory than the machine has (e.g.
-/// a very large `--period` or `--overlap`); the allocation would abort the process.
-fn check_memory(settings: &mut Settings) {
-    let need = settings.memory_usage_bytes();
+/// Stop with a message when the settings need more memory than the machine
+/// has (e.g. a very large `--period` or `--matrix_buffer`); the allocation
+/// would abort the process.
+fn check_memory(settings: &Settings) {
+    let (need, _) = settings.memory_estimate();
     let have = physical_memory();
-    // the estimate can run to about twice what is used, so only refuse well past it
-    if need.is_none() || matches!((need, have), (Some(n), Some(h)) if n / 2 > h) {
+    // the estimate's low end is what most sequence needs; refuse only well
+    // past it
+    if !need.is_finite() || matches!(have, Some(h) if need / 2.0 > h as f64) {
         const GB: f64 = 1024.0 * 1024.0 * 1024.0;
         let _ = io::stdout().flush();
-        match (need, have) {
-            (Some(n), Some(h)) => eprintln!(
-                "These settings need about {:.1} GB of memory and this machine has {:.1} GB; lower --period, --win_size, --overlap, --windows or --threads",
-                n as f64 / GB,
+        match have {
+            Some(h) if need.is_finite() => eprintln!(
+                "These settings need about {:.1} GB of memory and this machine has {:.1} GB; lower --period, --matrix_buffer or --threads",
+                need / GB,
                 h as f64 / GB
             ),
-            _ => eprintln!("These settings need more memory than can be addressed; lower --period, --win_size, --overlap or --windows"),
+            _ => eprintln!("These settings need more memory than can be addressed; lower --period or --matrix_buffer"),
         }
         std::process::exit(USAGE_ERROR_CODE);
     }
@@ -285,6 +360,23 @@ fn exit(code: i32) -> ! {
     let _ = io::stdout().flush();
     std::process::exit(code)
 }
+
+/// Notes a closed stdout before Rust's runtime opens /dev/null on it (see
+/// `note_closed_stdout`): the runtime does that from `main`, and these
+/// constructors run before it.
+extern "C" fn note_stdout_at_startup() {
+    note_closed_stdout();
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+#[used]
+#[link_section = ".init_array"]
+static NOTE_STDOUT: extern "C" fn() = note_stdout_at_startup;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[used]
+#[link_section = "__DATA,__mod_init_func"]
+static NOTE_STDOUT: extern "C" fn() = note_stdout_at_startup;
 
 fn main() {
     // Arguments that are not UTF-8 (possible in Linux file names) used to be

@@ -35,7 +35,10 @@ ultrafast --bpaf genome.bpaf -o genome.json genome.fa    # also each call aligne
 ultrafast --filler ultra_p50.json -o genome.json genome.fa   # use a separate ULTRA run's calls
 ```
 `-t N` is the total thread count (default: all cores), split between ULTRA and FasTAN, which run at the
-same time; `-t 1` runs them one after the other. `ultrafast -h` lists every option. The main groups are:
+same time; `-t 1` runs them one after the other. ULTRA's threads cut each sequence into windows of about
+4.4 billion model cells of work (about 4.7 Mb at `-p 50`) and join them where their paths meet, as ULTRA 1.4
+does, so with more than one ULTRA thread its calls can differ slightly from run to run (scores in their last
+digits, rarely a boundary). `ultrafast -h` lists every option. The main groups are:
 - **Consensus:** `--rounds`, `--max-cons-period`, `--no-split`, `--split-min-gain`, `--split-min-frac`.
 - **Score deltas:** `--delta-model te --matrices all.mat` scores FasTAN calls with Aurora's TE-alignment
   column scores (nats; experimental). `--delta-scale` multiplies every delta and `Score`.

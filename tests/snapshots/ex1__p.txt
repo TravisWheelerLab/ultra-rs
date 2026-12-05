@@ -1,5 +1,5 @@
 command: ultra in.fa -p
-status: 255
+status: 2
 ==== stdout ====
 ==== stderr ====
-Standard exception caught: --period: 1 required UINT missing
+--period: 1 required UINT missing

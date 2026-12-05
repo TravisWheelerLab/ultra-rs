@@ -1,0 +1,5 @@
+command: ultra in.fa --version
+status: 0
+==== stdout ====
+0.4.0
+==== stderr ====
