@@ -213,7 +213,7 @@ Using ULTRA with `--bed` will result in a BED file with four columns (`Sequence 
 
 Using ULTRA with `--bpaf` writes each repeat aligned to its consensus, as a BPAF (Binary Pairwise Alignment Format, version 0) file. This is the only output with the alignment itself: where the repeat's bases fall on the consensus unit, including insertions and deletions. `--bpaf` needs `-o`, since the file is binary.
 
-- There is one record per repeat, or one per subrepeat when the repeat has them. The sequence is the query and the consensus unit is the target.
+- There is one record per repeat, or one per subrepeat when the repeat has them. The sequence is the query and the consensus unit is the target. Records are in order of start, then end, on each sequence, so where repeats overlap a repeat's subrepeats are not always next to one another.
 - Each record has the `TARGET_CIRCULAR` flag: the target coordinates run along the unit repeated end to end. The target start is the unit column (1-based) that the repeat begins in, and the target length divided by the period is the copy number.
 - The units are stored in the file (the `EXT_SEQUENCES` extension), so a reader needs the input FASTA only to see the repeat's own bases. The sequences themselves are not stored.
 - A unit of up to 32 bases is named `(UNIT)n`, for example `(CA)n`. A longer one is named `TR<period>_<hash>`. The same unit has the same name in every file, and repeats with the same unit share one target.

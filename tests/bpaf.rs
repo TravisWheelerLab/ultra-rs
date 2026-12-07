@@ -200,3 +200,38 @@ fn bpaf_needs_an_output_file() {
         .unwrap()
         .starts_with(b"BPAF\x01"));
 }
+
+/// Records are in order of start, then end. Here ULTRA splits a (GT)n/(AT)n
+/// microsatellite into two parts and calls a period-20 repeat that starts inside
+/// the first part, so writing each repeat's parts together would put the (AT)n
+/// part after the period-20 record. hg38 chr13:56,621,058-56,621,507.
+#[test]
+fn records_are_in_order_of_start() {
+    let d = dir("bpaf_order");
+    let seq = [
+    "CAAGTTTAGCATGAAAAGAGTATACTAATCTGCAGTGTTCCGGATCTCAAATCATATGGCAAGAATTTTCTAGAT",
+    "TTTTAAGGTGTCTTCTGGAGGTTTATGTGTGTGTGTGTGTGTGTGTGTGTGTTTCATATATACATATTCATTTAC",
+    "ATATATACAATTGTATTAAATCTTTATAAAAATATGTTAATATACATTAAATACATTTTAATATCATAAAGATGG",
+    "TACTTAAAGCAGATTTTTAAATTTTTAGCAGCATATATTTGTATAGCTACTCTACTTTTAACTATCCTCATATTA",
+    "TCTATCCTCACATAATACTGTTATTCTGATAAGCTAAAATCTCCTCACAATAGCTTATTCTCAACTTTTAACTTA",
+    "TCGTTTACTTTAAAATATATTGTTCTTTTTCTCACAAAGGCAAAAAGCAAGATATGTTTTTCCTTATGAGATAAA",
+    ]
+    .concat();
+    fs::write(d.join("in.fa"), format!(">x\n{seq}\n")).unwrap();
+    let out = ultra(&d, &["-p", "100", "--bpaf", "--hs", "-o", "out.bpaf", "in.fa"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let recs = bpaf_decode::read(&fs::read(d.join("out.bpaf")).unwrap());
+    let spans: Vec<(u64, u64, usize)> = recs.iter().map(|r| (r.q_start, r.q_start + r.q_len, r.period())).collect();
+    // the case this input was chosen for: a record that starts inside an earlier one
+    // and ends before the next part of that one
+    assert!(
+        spans.windows(2).any(|w| w[1].0 < w[0].1 && w[1].2 != w[0].2),
+        "{spans:?}"
+    );
+    let mut sorted = spans.clone();
+    sorted.sort();
+    assert_eq!(spans, sorted);
+    for r in &recs {
+        r.walk(seq.as_bytes());
+    }
+}
