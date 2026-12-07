@@ -137,7 +137,7 @@ ultrafast -t 16 -o genome.json --long-units genome.long.json genome.fa
 
 ### What it reports
 A call is a stretch made of at least two adjacent copies of a unit, in the same orientation.
-- The second copy must be nearly complete and must touch the first. We tested this on constructed
+- The second copy must be nearly complete and must touch the first. This was tested on constructed
   chains of a 40 kb unit: a second copy 90% complete was called, one 60% complete was not, and two full
   copies with 30 kb of unique sequence between them were not. A gap of up to 15% of the copy distance is
   allowed.
@@ -149,8 +149,8 @@ A call is a stretch made of at least two adjacent copies of a unit, in the same 
   inside them is dropped. Satellites and their higher-order repeats are in those calls already.
 
 ### Options
-- `--long-min-period BP` (default 10000): the shortest median period reported. The search pairs copies
-  that are at least 5 kb apart, and we have not tested periods under 10 kb.
+- `--long-min-period BP` (default 10000): the shortest median period reported. Seeds are paired only with
+  copies at least 5 kb apart, and periods under 10 kb have not been tested.
 - `--long-max-lag BP` (default 5000000): the largest distance between two matching copies. A unit longer
   than this cannot be found.
 
@@ -159,25 +159,26 @@ A call is a stretch made of at least two adjacent copies of a unit, in the same 
   complement of the right), `Spacer` (the bases between them), `ArmLength` (the shorter arm),
   `AlignedFraction`, `Identity` and `MaskedFraction` as above, `Structure` (`palindrome` when the spacer
   is no longer than the shorter arm, otherwise `dispersed`) and `Family` (an index into
-  `SegmentFamilies`). The search pairs each sampled word with reverse-complement copies of it further on,
-  up to `--long-max-lag` away, and chains the pairs as it chains direct copies. Unlike a long-unit
-  array, a pair is then cut wherever the offset between its two copies changes by more than 2 kb, so
-  that each arm is one co-linear stretch. An insertion of more than 2 kb in one copy therefore splits a
-  pair in two, and a piece shorter than the minimum arm is lost. Arm ends are then extended base by base,
-  by up to 1 kb, to where the copies stop matching. `--long-min-arm BP` (default 10000) sets the
-  shortest arm; arms down to 2% shorter are kept, because extended ends were up to about 200 bp short on
-  our synthetic benchmark at 10% divergence.
+  `SegmentFamilies`). Inverted pairs are found with steps 1 to 4 of "How it works" below, except that
+  each seed is paired with later instances of its reverse complement, up to `--long-max-lag` away.
+  Unlike a long-unit array, a chain is then cut wherever the offset between its two arms changes by
+  more than 2 kb, so that each arm is one co-linear stretch. An insertion of more than 2 kb in one copy
+  therefore splits a pair in two, and a piece shorter than the minimum arm is lost. Arm ends are then
+  extended base by base, by up to 1 kb, until the arms stop matching. `--long-min-arm BP` (default
+  10000) sets the shortest arm. Arms down to 2% shorter are kept, because extended ends were up to
+  about 200 bp short on a synthetic benchmark at 10% divergence.
 
   A segment with m forward and n inverted copies can give up to m × n overlapping pair records. Under
   `SegmentFamilies`, each repeated segment appears once, as a list of `Copies`. Each copy has `Start`,
   `End`, an `Orientation` relative to the family's `Reference` copy, and the `Identity` of the best pair
-  found between it and the reference (null when there is none). We build the families from the inverted
-  pairs and from same-strand pairs found the same way (chains of 10 kb or more, without the tandem rule
-  above). Two pair arms are one copy when each covers 90% of the other. Pairs that share a copy are in
-  one family. Two families are merged when at least two thirds of the smaller family's copies overlap
-  copies of the other by 80% of both, all with the same relative orientation. When we lowered these
-  thresholds, unrelated segments on zebra finch chr16 ended up in one family; at these values one segment
-  can instead be split over several families when its copies' ends differ by more than about 10%.
+  found between it and the reference (null when there is none). The families are built from the
+  inverted pairs and from same-strand pairs found the same way (chains of 10 kb or more, without the
+  tandem test). Two pair arms are treated as one copy when each covers 90% of the other. Pairs that
+  share a copy are put in one family. Two families are merged when at least two thirds of the smaller
+  family's copies overlap copies of the other by 80% of both, all with the same relative orientation.
+  With lower thresholds, unrelated segments on zebra finch chr16 ended up in one family. At these
+  values one segment can instead be split over several families when its copies' ends differ by more
+  than about 10%.
   `Links` lists the pairs behind a family, and `InconsistentLinks` counts those whose orientation
   disagrees with the copies' (for example, three copies each inverted relative to the other two).
   `Class` is `palindrome` or `inverted_pair` for two copies in opposite orientation (by the spacer rule
@@ -191,33 +192,52 @@ A call is a stretch made of at least two adjacent copies of a unit, in the same 
   for the reverse, `same` for both, and `overlaps` when at least 10% are shared. Each relation also has
   the two fractions and the relative orientation of the shared bases. `TopLevel` marks families that
   are within no other. On zebra finch chr16 most of these relations are partial overlaps, not
-  containment. We tried cutting the sequence into atomic segments at pair ends, carried through the
-  pairs, with one family per atom. On chr16 the atoms came out 0.5 to 2 kb long and the largest families
-  joined unrelated atoms, so the output keeps the overlapping families and lists their relations. We
-  added this option to measure inverted duplication, and its records may change.
+  containment. Cutting the sequence into atomic segments at pair ends, with one family per segment,
+  was tried. On chr16 the segments came out 0.5 to 2 kb long and the largest families joined unrelated
+  segments, so the output keeps the overlapping families and lists their relations. This option was added
+  to measure inverted duplication, and its records may change.
 
-The other settings are fields of `LongOptions` in the library: word length 20, one word in 8
-sampled, the local frequency cap, the chaining gap of 10 kb and drift of 30 kb, and the joining of
+The other settings are fields of `LongOptions` in the library: the seed length of 20, the 1 in 8
+sampling, the local frequency limit, the chaining gap of 10 kb and drift of 30 kb, and the joining of
 chains across breaks of up to 20 kb (`join_gap`) where the copy distance changes by up to 40 kb
 (`join_drift`) and the chains overlap by up to 2 kb (`join_overlap`). With `--long-inverted` there are
 also `cut_pairs` and `pair_max_jump` (cut pairs at offset changes over 2 kb), `extend_arms`,
 `min_arm` and `copy_overlap`.
 
 ### How it works
-1. It takes one 20-mer in 8, chosen by a hash, from the unmasked A/C/G/T sequence. A word that occurs
-   more than 16 times within 100 kb is dropped there. A cap on a word's count over the whole sequence
-   would also drop a 47 kb unit that is repeated 76 times, such as the rDNA on human chr13.
-2. It pairs each word occurrence with the next 6 occurrences of the same word that lie 5 kb to
-   `--long-max-lag` away. Nearer occurrences, and occurrences dropped by the cap, do not count
-   toward the 6.
-3. It chains pairs that lie on nearly the same diagonal. Two consecutive pairs of a chain may be 10 kb
-   apart, not counting masked bases, and may differ in copy distance by 30 kb. It then joins chains
-   across breaks of up to 20 kb, with a change of copy distance of up to 40 kb, when the break is at
-   most twice as long as the shorter of the two chains and the change of copy distance at most as long.
-4. It covers the sequence with both copies of every chain and keeps a chain only if its first copy starts
-   and its second copy ends in one contiguously covered stretch. Each such stretch with chains left is a
-   call. Two copies separated by unique sequence fail this test.
-5. It traces units, aligns each unit to the next, and assigns a class (below).
+1. Mask. Everything ULTRA and FasTAN called is masked, and no seeds are taken from masked bases.
+   Satellites and their higher-order repeats are already in those calls. In tests without the mask,
+   spurious long calls were made inside them.
+2. Seeds. 20-mers are used as seeds, keeping only 1 in 8 to save time and memory. To choose which to
+   keep, the tool selects 1/8 of all hash values, so that for any given 20-mer all instances are either
+   kept or skipped. A 20-mer is also skipped wherever it occurs more than 16 times within 100 kb. A
+   limit on the count over the whole sequence was tried first. It lost the rDNA array on human chr13
+   (76 copies of a 47 kb unit), because the array's own seeds went over the limit.
+3. Pairs. Each seed is paired with the next 6 instances of the same 20-mer that are 5 kb to
+   `--long-max-lag` downstream. Nearer instances, and instances skipped by the frequency limit, do not
+   count toward the 6. A pair is one piece of evidence that the sequence at one position occurs again
+   a certain distance later.
+4. Chains. Pairs are linked into a chain when they follow one another along the sequence and have
+   nearly the same distance. Consecutive pairs in a chain can be up to 10 kb apart (masked bases are
+   not counted) and can differ in distance by up to 30 kb, so that a copy can carry a large insertion.
+   Two chains are then joined across a longer break, of up to 20 kb with a change of distance of up to
+   40 kb. The break can be at most twice the length of the shorter chain, and the change of distance
+   at most the length of the shorter chain. A chain shows that one long stretch occurs twice, in the
+   same order, at a roughly constant distance.
+5. Tandem test. Each chain has two stretches, an earlier copy and a later one. Both stretches of every
+   chain are marked on the sequence. A chain is kept only if its earlier copy starts, and its later
+   copy ends, inside one region that is marked without a break (a gap of 15% of the distance is
+   allowed). Each such region becomes a call. Two copies with unique sequence between them fail this
+   test.
+6. Period and filters. Every 500 bp along a call, the distance to the nearest chained copy downstream
+   is measured. The median of those distances is reported as the period, with the 10th and 90th
+   percentiles. A call is dropped if its period is under `--long-min-period`, or if more than half of
+   it lies inside ULTRA's and FasTAN's calls.
+7. Units. Starting at the beginning of the call, the tool steps forward one copy at a time, each time
+   following the chain whose distance is closest to the period. Those steps cut the call into units
+   (see "Units depend on where tracing starts" below).
+8. Alignment and class. Each unit is aligned to the next one, using the 20-mer matches chained between
+   them as anchors, and the call is given a class (below).
 
 ### The record
 `FILE` holds `{"LongArrays": [...]}`. Coordinates are 0-based and `End` is exclusive.
@@ -261,7 +281,7 @@ gap openings).
 | `partial` | `AlignedFraction` from 0.2 to 0.5: copies that share only part of the unit |
 
 A call with `AlignedFraction` under 0.2 is not reported. `RepresentativeDepth` counts same-strand matches
-to other places in the call, earlier or later. Each word is paired with at most 6 later copies, so in a
+to other places in the call, earlier or later. Each seed is paired with at most 6 later copies, so in a
 long array the depth stops near 12. A depth of 0 marks a part of the unit with no chained copy.
 
 ### Results on two assemblies
@@ -275,13 +295,13 @@ analysis of that array by landmark sequences its ends are at 93,661,482 and 97,2
 47.6 kb late and ends 4 bp early.
 
 ### Limits
-- We checked the calls with periods of 30 kb and more on CHM13 one by one against a Python prototype and
-  by direct alignment. We have not checked the calls from 10 to 30 kb in that way.
+- The calls with periods of 30 kb and more on CHM13 were checked one by one against a Python prototype
+  and by direct alignment. The calls from 10 to 30 kb have not been checked in that way.
 - The search needs exact 20-mer matches between copies. On random sequence with substitutions only, four
   60 kb copies were found in 5 of 5 trials when copies differed at 20% of positions, and in 0 of 5 at
   24%. Real copies with indels and internal repeats are harder: the least similar pair among the
   human calls of 30 kb and more had an `Identity` of 0.80. The Python prototype of this search lost simulated arrays whose
-  copies, with indels, differed by more than 10 to 15%; we have not repeated that test with this code.
+  copies, with indels, differed by more than 10 to 15%. That test has not been repeated with this code.
 - The start and end are those of the first and last chained match, so they can fall short of the true
   ends by the distance to the nearest sampled match, or by more where the outer copies are diverged.
 - A call needs a median period of at least `--long-min-period`. A call whose period is near the cutoff
