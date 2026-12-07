@@ -3,6 +3,7 @@
 //! finds arrays of any period quickly; ULTRA (the rest of this crate) is run at a short maximum period alongside it; the two
 //! call sets are merged and written as ULTRA's JSON, with per-base score deltas.
 //! FasTAN arrays get a TRF-style iterative consensus unit (`consensus.rs`).
+//! Arrays with units of 10 kb and more (by default) are found separately ([`longtan`]).
 //!
 //! ```no_run
 //! use ultra_repeats::ultrafast;
@@ -13,6 +14,7 @@
 pub mod consensus;
 pub mod wrap;
 pub mod fastan;
+pub mod longtan;
 
 use rayon::prelude::*;
 use std::io::{BufRead, BufReader};
@@ -1203,6 +1205,44 @@ pub struct Hybrid {
 }
 
 impl Hybrid {
+    /// Tandem arrays with long units (by default a median period of 10 kb and more;
+    /// [`longtan`]), which neither ULTRA nor FasTAN reports, found in the input sequences with the merged
+    /// calls (`repeats`) masked. Nothing in `self` is changed. Runs on the
+    /// current rayon pool; the result does not depend on the number of threads.
+    pub fn long_arrays(&self, opt: &longtan::LongOptions) -> Vec<longtan::LongArray> {
+        longtan::long_arrays_in(&self.seqs, &self.call_intervals(), opt)
+    }
+
+    /// [`Hybrid::long_arrays`] and [`Hybrid::segment_families`] together, sharing the
+    /// work they have in common; the output is that of the two run separately.
+    #[allow(clippy::type_complexity)]
+    pub fn long_arrays_and_families(
+        &self,
+        opt: &longtan::LongOptions,
+    ) -> (Vec<longtan::LongArray>, Vec<longtan::InvertedRepeat>, Vec<longtan::SegmentFamily>) {
+        longtan::long_arrays_and_families_in(&self.seqs, &self.call_intervals(), opt)
+    }
+
+    /// Experimental: long inverted repeats and the segment families built from them
+    /// and from same-strand copy pairs ([`longtan::segment_families`]), with the
+    /// merged calls masked as for [`Hybrid::long_arrays`].
+    pub fn segment_families(&self, opt: &longtan::LongOptions) -> (Vec<longtan::InvertedRepeat>, Vec<longtan::SegmentFamily>) {
+        longtan::segment_families_in(&self.seqs, &self.call_intervals(), opt)
+    }
+
+    /// The merged calls' intervals, for each of `seqs`.
+    fn call_intervals(&self) -> Vec<Vec<(usize, usize)>> {
+        let index: std::collections::HashMap<&str, usize> =
+            self.seqs.iter().enumerate().filter(|(_, r)| !r.seq.is_empty()).map(|(i, r)| (r.name.as_str(), i)).collect();
+        let mut masked: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.seqs.len()];
+        for r in &self.repeats {
+            if let Some(&i) = index.get(r.sequence_name.as_str()) {
+                masked[i].push((r.start, r.start + r.length));
+            }
+        }
+        masked
+    }
+
     /// The merged calls as ULTRA's JSON (`{"Repeats": [...]}`).
     pub fn write_json<W: std::io::Write>(&self, w: W) -> anyhow::Result<()> {
         #[derive(serde::Serialize)]
