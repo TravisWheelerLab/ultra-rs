@@ -142,8 +142,17 @@ fn thread_count_keeps_the_output() {
     }
 }
 
+/// A BPAF file's records and sequence tables: everything but its metadata,
+/// which holds the command line (and so the thread count).
+fn bpaf_content(b: &[u8]) -> String {
+    let r = bpaf_format::v1::Reader::from_vec(b.to_vec()).unwrap();
+    let recs: Vec<_> = r.records().map(|x| x.unwrap()).collect();
+    format!("{:?} {:?} {:?} {:?}", r.queries().collect::<Vec<_>>(), r.targets().collect::<Vec<_>>(), r.sort_order(), recs)
+}
+
 /// Runs `-t N` for each of `threads`, `runs` times, and asserts that every
-/// output file is `reference`'s, byte for byte.
+/// output file is `reference`'s, byte for byte (a BPAF file but for its
+/// metadata).
 fn assert_same_files(
     reference: &[(String, Vec<u8>)],
     label: &str,
@@ -162,7 +171,11 @@ fn assert_same_files(
             let what = format!("{label}: -t {t} (run {rep})");
             assert_eq!(got.iter().map(|(n, _)| n).collect::<Vec<_>>(), names, "{what}");
             for ((name, g), (_, w)) in got.iter().zip(reference) {
-                assert!(g == w, "{what}: {name} differs from -t 1");
+                if name.ends_with(".bpaf") {
+                    assert!(bpaf_content(g) == bpaf_content(w), "{what}: {name} differs from -t 1");
+                } else {
+                    assert!(g == w, "{what}: {name} differs from -t 1");
+                }
             }
         }
     }

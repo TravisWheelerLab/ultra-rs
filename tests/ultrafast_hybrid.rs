@@ -161,6 +161,7 @@ fn a_fastan_call_below_the_score_cutoff_suppresses_nothing() {
         matrix: None,
         sub_repeats: Vec::new(),
         scored_alignment: None,
+        unit_is_copy: false,
     };
     let run = |min_score: f64| {
         let merge = ultrafast::Merge {

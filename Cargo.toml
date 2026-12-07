@@ -41,6 +41,8 @@ clap = { version = "4", features = ["derive"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# BPAF output (--bpaf), used by both commands.
+bpaf-format = { git = "ssh://git@github.com/Dfam-consortium/bpaf-format.git", branch = "v1-blocks" }
 
 [profile.release]
 opt-level = 3

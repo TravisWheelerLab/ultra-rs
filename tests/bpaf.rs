@@ -145,13 +145,23 @@ fn records_cover_the_repeats_of_the_bed_output() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let recs = bpaf_decode::read(&fs::read(d.join("out.bpaf")).unwrap());
+    let bytes = fs::read(d.join("out.bpaf")).unwrap();
+    let recs = bpaf_decode::read(&bytes);
+    // every sequence is in the file with its length and MD5, counted as it was read
+    let file = bpaf_format::v1::Reader::from_vec(bytes).unwrap();
+    for (name, seq) in &seqs {
+        let q = file.query_info(name).unwrap();
+        assert_eq!((q.length, q.md5, q.length_stated), (Some(seq.len() as u64), Some(bpaf_format::sequence_md5(seq)), false), "{name}");
+    }
+    assert!(file.meta().iter().any(|(k, v)| k == "program" && v.starts_with("ultra (ultra-rs ")));
+    assert_eq!(file.query_file(), Some("in.fa"));
     let seq_of = |name: &str| &seqs.iter().find(|s| s.0 == name).expect("known sequence").1;
     let (mut aligned, mut same) = (0, 0);
     for r in &recs {
         let (a, s) = r.walk(seq_of(&r.query));
         aligned += a;
         same += s;
+        assert!(!r.unit_is_copy, "ULTRA's units are consensus units");
     }
     assert!(
         same as f64 > 0.9 * aligned as f64,
@@ -159,23 +169,32 @@ fn records_cover_the_repeats_of_the_bed_output() {
     );
 
     // Each BED line is one repeat; its records, one per sub-repeat, follow
-    // one another and cover it exactly.
+    // one another and cover it exactly. The records of a repeat in several
+    // parts share a call number of their own; a repeat in one part has none.
     let bed = fs::read_to_string(d.join("out.bed")).unwrap();
     let mut it = recs.iter().peekable();
     let (mut repeats, mut split) = (0, 0);
+    let mut calls = std::collections::HashSet::new();
     for line in bed.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         let (name, start, end): (&str, u64, u64) =
             (f[0], f[1].parse().unwrap(), f[2].parse().unwrap());
         let mut at = start;
-        let mut parts = 0;
+        let mut parts = Vec::new();
         while at < end {
             let r = it.next().unwrap_or_else(|| panic!("no record for {line}"));
             assert_eq!((r.query.as_str(), r.q_start - 1), (name, at), "{line}");
             at += r.q_len;
-            parts += 1;
+            parts.push(r.call);
         }
         assert_eq!(at, end, "{line}");
+        if parts.len() == 1 {
+            assert_eq!(parts[0], None, "{line}");
+        } else {
+            assert!(parts[0].is_some() && parts.iter().all(|&c| c == parts[0]), "{line}: {parts:?}");
+            assert!(calls.insert(parts[0]), "{line}: call number used before");
+        }
+        let parts = parts.len();
         repeats += 1;
         split += (parts > 1) as usize;
     }

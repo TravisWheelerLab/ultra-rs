@@ -39,6 +39,9 @@ pub trait RepeatFileWriter: Send {
     ) -> io::Result<()> {
         Ok(())
     }
+    /// Every sequence that was read, in file order. Called once, just before
+    /// [`end_writer`](Self::end_writer).
+    fn sequences_read(&mut self, _sequences: &[crate::fasta_reader::SequenceRead]) {}
     /// Writes the format's trailer, if any.
     fn end_writer(&mut self, _settings: &Settings, _out: &mut dyn Write) -> io::Result<()> {
         Ok(())

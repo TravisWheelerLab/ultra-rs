@@ -1,6 +1,9 @@
-//! A reader for the BPAF files `ultra --bpaf` and `ultrafast --bpaf` write,
-//! made from the format's specification (BPAF version 0, §4-§6) and not from
-//! the writer, for the tests of both tools.
+//! Reads the BPAF files `ultra --bpaf` and `ultrafast --bpaf` write, with
+//! the format's reference reader, and checks them against the tandem repeat
+//! convention (BPAF version 1, Appendix A), for the tests of both tools.
+
+use bpaf_format::v1::{Reader, SortOrder};
+use bpaf_format::{SequenceSource, Strand, TagValue};
 
 pub struct Rec {
     pub query: String,
@@ -16,6 +19,10 @@ pub struct Rec {
     pub scoring: String,
     pub match0: u64,
     pub pairs: Vec<(i64, u64)>,
+    /// The `call` tag: shared by the parts of a split repeat.
+    pub call: Option<i64>,
+    /// The `unit_source` tag is `copy`.
+    pub unit_is_copy: bool,
 }
 
 impl Rec {
@@ -79,7 +86,7 @@ impl Rec {
             (self.q_len, self.t_len),
             "CIGAR and spans"
         );
-        // The writer's rules (§4.4.1).
+        // The writer's rules (Appendix A.2).
         if let (Some(first), Some(last)) = (self.pairs.first(), self.pairs.last()) {
             assert!(
                 !(self.match0 == 0 && first.0 > 0),
@@ -87,140 +94,58 @@ impl Rec {
             );
             assert!(!(last.1 == 0 && last.0 > 0), "ends with skipped columns");
         }
+        assert!(self.pairs.iter().all(|x| x.0 < p as i64), "skips a whole unit or more");
         (aligned, same)
     }
 }
 
-struct Cur<'a>(&'a [u8], usize);
-
-impl Cur<'_> {
-    fn uleb(&mut self) -> u64 {
-        let (mut v, mut s) = (0u64, 0);
-        loop {
-            let b = self.0[self.1];
-            self.1 += 1;
-            v |= ((b & 0x7F) as u64) << s;
-            if b & 0x80 == 0 {
-                return v;
-            }
-            s += 7;
-        }
-    }
-    fn bytes(&mut self, n: usize) -> &[u8] {
-        self.1 += n;
-        &self.0[self.1 - n..self.1]
-    }
-    fn strings(&mut self) -> Vec<String> {
-        (0..self.uleb())
-            .map(|_| {
-                let n = self.uleb() as usize;
-                String::from_utf8(self.bytes(n).to_vec()).unwrap()
-            })
-            .collect()
-    }
-}
-
-/// §6.2.3.
-fn sequence(e: &[u8]) -> Vec<u8> {
-    let u = |i: usize| u32::from_le_bytes(e[i..i + 4].try_into().unwrap()) as usize;
-    let n = u(0);
-    let ends: Vec<usize> = (0..n).map(|i| u(4 + 4 * i)).collect();
-    let dends: Vec<usize> = (0..n).map(|i| u(4 + 4 * n + 4 * i)).collect();
-    let mut at = 4 + 8 * n;
-    let m = u(at);
-    let masks: Vec<(usize, usize)> = (0..m)
-        .map(|i| (u(at + 4 + 4 * i), u(at + 4 + 4 * m + 4 * i)))
-        .collect();
-    at += 4 + 8 * m;
-    let total = |parity| {
-        (0..n)
-            .rev()
-            .find(|i| i % 2 == parity)
-            .map_or(0, |i| dends[i])
-    };
-    let two = &e[at..at + total(0).div_ceil(4)];
-    let four = &e[at + two.len()..];
-    assert_eq!(four.len(), total(1).div_ceil(2), "sequence entry length");
-    let (mut out, mut pos) = (Vec::new(), 0);
-    for i in 0..n {
-        let start = if i >= 2 { dends[i - 2] } else { 0 };
-        for k in 0..ends[i] - pos {
-            let j = start + k % (dends[i] - start);
-            out.push(if i % 2 == 0 {
-                b"ACGT"[(two[j / 4] >> (6 - 2 * (j % 4)) & 3) as usize]
-            } else {
-                b"ACGTBDHKMNRSVWXY"[(four[j / 2] >> (4 - 4 * (j % 2)) & 15) as usize]
-            });
-        }
-        pos = ends[i];
-    }
-    for (s, z) in masks {
-        out[s..s + z].make_ascii_lowercase();
-    }
-    out
-}
-
-/// Every record of a tandem BPAF file, checking the layout on the way: the
-/// header and footer, `EXT_SEQUENCES` with no query letters and every unit
-/// stored, distinct unit ids, and `TARGET_CIRCULAR` with a score on each record.
+/// Every record of a tandem BPAF file, checking the layout on the way: sorted
+/// by query, every query nucleotide with no letters stored, every unit stored
+/// whole as a circular target one period long under a distinct id, and
+/// `target_circular` with a score on each record.
 pub fn read(b: &[u8]) -> Vec<Rec> {
-    assert_eq!(&b[..7], b"BPAF\x01\x00\x01", "header");
-    assert_eq!(&b[b.len() - 5..], b"BPAF\x01", "footer");
-    let tables_start =
-        u64::from_le_bytes(b[b.len() - 13..b.len() - 5].try_into().unwrap()) as usize;
-    let mut t = Cur(b, tables_start);
-    let (qids, tids, mats) = (t.strings(), t.strings(), t.strings());
-    assert_eq!(t.uleb() as usize, qids.len(), "qseqs count");
-    for _ in &qids {
-        assert_eq!(t.uleb(), 0, "a query sequence is stored");
+    let r = Reader::from_vec(b.to_vec()).expect("a BPAF version 1 file");
+    assert_eq!(r.sort_order(), SortOrder::Query, "sorted by query");
+    for q in r.queries() {
+        assert!(!q.has_letters, "letters of {} are stored", q.name);
+        assert!(!q.circular);
     }
-    assert_eq!(t.uleb() as usize, tids.len(), "tseqs count");
-    let units: Vec<Vec<u8>> = tids
-        .iter()
-        .map(|_| {
-            let n = t.uleb() as usize;
-            assert!(n > 0, "a unit is not stored");
-            sequence(t.bytes(n))
+    let units = r.target_sequences().unwrap();
+    for t in r.targets() {
+        assert!(t.circular && t.has_letters && !t.partial, "unit {} stored whole and circular", t.name);
+    }
+    let unit = |id: &str| {
+        let n = r.target_info(id).unwrap().length.unwrap();
+        units.get(id, 1, n, Strand::Plus).unwrap().into_bytes()
+    };
+    r.records()
+        .map(|x| {
+            let x = x.unwrap();
+            assert!(x.target_circular && !x.orient_c, "circular, forward");
+            let cigar = x.cigar.clone().unwrap();
+            let tag = |name: &str| x.tags.iter().find(|t| t.0 == name).map(|t| t.1.clone());
+            Rec {
+                query: x.query_id.clone(),
+                q_start: x.query_start,
+                q_len: x.query_end - x.query_start + 1,
+                unit: unit(&x.target_id),
+                unit_id: x.target_id.clone(),
+                t_start: x.target_start,
+                t_len: x.target_end - x.target_start + 1,
+                score: x.score.expect("a score"),
+                scoring: x.scoring_system.clone().unwrap(),
+                match0: cigar.match0,
+                pairs: cigar.pairs.iter().map(|p| (p.indel, p.match_after)).collect(),
+                call: tag("call").map(|v| match v {
+                    TagValue::Int(n) => n,
+                    other => panic!("call tag {other:?}"),
+                }),
+                unit_is_copy: match tag("unit_source") {
+                    None => false,
+                    Some(TagValue::Text(t)) if t == "copy" => true,
+                    other => panic!("unit_source tag {other:?}"),
+                },
+            }
         })
-        .collect();
-    assert_eq!(t.1, b.len() - 13, "tables end at the footer");
-    let mut ids = tids.clone();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), tids.len(), "unit ids repeat");
-
-    let mut c = Cur(b, 7);
-    let mut recs = Vec::new();
-    while c.1 < tables_start {
-        let len = c.uleb() as usize;
-        let end = c.1 + len;
-        let (qi, ti) = (c.uleb() as usize, c.uleb() as usize);
-        let (q_start, q_len, t_start, t_len) = (c.uleb(), c.uleb(), c.uleb(), c.uleb());
-        let mi = c.uleb() as usize;
-        assert_eq!(c.bytes(1), [0x22], "flags: TARGET_CIRCULAR | HAS_SCORE");
-        let score = f32::from_le_bytes(c.bytes(4).try_into().unwrap());
-        let (npairs, match0) = (c.uleb(), c.uleb());
-        let pairs = (0..npairs)
-            .map(|_| {
-                let z = c.uleb();
-                ((z >> 1) as i64 ^ -((z & 1) as i64), c.uleb())
-            })
-            .collect();
-        assert_eq!(c.1, end, "record length");
-        recs.push(Rec {
-            query: qids[qi].clone(),
-            q_start,
-            q_len,
-            unit_id: tids[ti].clone(),
-            unit: units[ti].clone(),
-            t_start,
-            t_len,
-            score,
-            scoring: mats[mi].clone(),
-            match0,
-            pairs,
-        });
-    }
-    assert_eq!(c.1, tables_start, "records end at the tables");
-    recs
+        .collect()
 }
