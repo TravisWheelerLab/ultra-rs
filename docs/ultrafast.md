@@ -124,6 +124,175 @@ overlap a call's parts are not always next to one another; the scoring system is
 `--delta-model te`. The alignments are made after the calls, on `-t` threads (about 15 s more on a run of
 52 s for a 24 Mb simulated genome at 8 threads).
 
+## Long units (`--long-units`)
+FasTAN considers no period above 30 kb and reports few above 10 kb, and ULTRA's limit is far lower.
+`--long-units FILE` adds a third search, for tandem arrays whose unit is 10 kb to several megabases long,
+and writes what it finds to `FILE`. On CHM13 v2.0 the hybrid made 26 calls with a period from 10 to 30 kb,
+and this search made 100 more in that range that lie mostly outside the hybrid's calls. It is off by
+default. It runs after the hybrid and does not change the `Repeats` JSON, the TSV or
+the BPAF file: on CHM13 chr21 at `-t 1` the three files were byte-identical with and without the option.
+```
+ultrafast -t 16 -o genome.json --long-units genome.long.json genome.fa
+```
+
+### What it reports
+A call is a stretch made of at least two adjacent copies of a unit, in the same orientation.
+- The second copy must be nearly complete and must touch the first. We tested this on constructed
+  chains of a 40 kb unit: a second copy 90% complete was called, one 60% complete was not, and two full
+  copies with 30 kb of unique sequence between them were not. A gap of up to 15% of the copy distance is
+  allowed.
+- Copies may differ in length. A copy can carry insertions and deletions of many kilobases, or lack a
+  module that other copies have.
+- Only same-strand matches are used, so an inverted duplicate is not reported. An array can still hold
+  inverted pieces between its forward matches.
+- The hybrid's own calls (ULTRA's and FasTAN's) are masked first, and a call that lies more than half
+  inside them is dropped. Satellites and their higher-order repeats are in those calls already.
+
+### Options
+- `--long-min-period BP` (default 10000): the shortest median period reported. The search pairs copies
+  that are at least 5 kb apart, and we have not tested periods under 10 kb.
+- `--long-max-lag BP` (default 5000000): the largest distance between two matching copies. A unit longer
+  than this cannot be found.
+
+- `--long-inverted` (experimental, off by default): adds two keys to the same file. `InvertedRepeats`
+  lists long inverted pairs. Each record has a `Left` and a `Right` arm (the left arm matches the reverse
+  complement of the right), `Spacer` (the bases between them), `ArmLength` (the shorter arm),
+  `AlignedFraction`, `Identity` and `MaskedFraction` as above, `Structure` (`palindrome` when the spacer
+  is no longer than the shorter arm, otherwise `dispersed`) and `Family` (an index into
+  `SegmentFamilies`). The search pairs each sampled word with reverse-complement copies of it further on,
+  up to `--long-max-lag` away, and chains the pairs as it chains direct copies. Unlike a long-unit
+  array, a pair is then cut wherever the offset between its two copies changes by more than 2 kb, so
+  that each arm is one co-linear stretch. An insertion of more than 2 kb in one copy therefore splits a
+  pair in two, and a piece shorter than the minimum arm is lost. Arm ends are then extended base by base,
+  by up to 1 kb, to where the copies stop matching. `--long-min-arm BP` (default 10000) sets the
+  shortest arm; arms down to 2% shorter are kept, because extended ends were up to about 200 bp short on
+  our synthetic benchmark at 10% divergence.
+
+  A segment with m forward and n inverted copies can give up to m × n overlapping pair records. Under
+  `SegmentFamilies`, each repeated segment appears once, as a list of `Copies`. Each copy has `Start`,
+  `End`, an `Orientation` relative to the family's `Reference` copy, and the `Identity` of the best pair
+  found between it and the reference (null when there is none). We build the families from the inverted
+  pairs and from same-strand pairs found the same way (chains of 10 kb or more, without the tandem rule
+  above). Two pair arms are one copy when each covers 90% of the other. Pairs that share a copy are in
+  one family. Two families are merged when at least two thirds of the smaller family's copies overlap
+  copies of the other by 80% of both, all with the same relative orientation. When we lowered these
+  thresholds, unrelated segments on zebra finch chr16 ended up in one family; at these values one segment
+  can instead be split over several families when its copies' ends differ by more than about 10%.
+  `Links` lists the pairs behind a family, and `InconsistentLinks` counts those whose orientation
+  disagrees with the copies' (for example, three copies each inverted relative to the other two).
+  `Class` is `palindrome` or `inverted_pair` for two copies in opposite orientation (by the spacer rule
+  above), `direct_pair`, `mixed` for three or more copies in both orientations, `direct_multicopy`, or
+  `self_match`. Same-strand pairs whose two copies overlap by more than 1 kb (a tandem array) are left
+  out, so a tandem array appears in `LongArrays` and only partly, if at all, in `SegmentFamilies`.
+
+  Families do not partition the sequence. Pairs over one mosaic of segments have arms of different
+  extents, so one stretch can lie in copies of several families. Each family lists them under
+  `Relations`: `within` when at least 90% of its copy bases lie in the other family's copies, `contains`
+  for the reverse, `same` for both, and `overlaps` when at least 10% are shared. Each relation also has
+  the two fractions and the relative orientation of the shared bases. `TopLevel` marks families that
+  are within no other. On zebra finch chr16 most of these relations are partial overlaps, not
+  containment. We tried cutting the sequence into atomic segments at pair ends, carried through the
+  pairs, with one family per atom. On chr16 the atoms came out 0.5 to 2 kb long and the largest families
+  joined unrelated atoms, so the output keeps the overlapping families and lists their relations. We
+  added this option to measure inverted duplication, and its records may change.
+
+The other settings are fields of `LongOptions` in the library: word length 20, one word in 8
+sampled, the local frequency cap, the chaining gap of 10 kb and drift of 30 kb, and the joining of
+chains across breaks of up to 20 kb (`join_gap`) where the copy distance changes by up to 40 kb
+(`join_drift`) and the chains overlap by up to 2 kb (`join_overlap`). With `--long-inverted` there are
+also `cut_pairs` and `pair_max_jump` (cut pairs at offset changes over 2 kb), `extend_arms`,
+`min_arm` and `copy_overlap`.
+
+### How it works
+1. It takes one 20-mer in 8, chosen by a hash, from the unmasked A/C/G/T sequence. A word that occurs
+   more than 16 times within 100 kb is dropped there. A cap on a word's count over the whole sequence
+   would also drop a 47 kb unit that is repeated 76 times, such as the rDNA on human chr13.
+2. It pairs each word occurrence with the next 6 occurrences of the same word that lie 5 kb to
+   `--long-max-lag` away. Nearer occurrences, and occurrences dropped by the cap, do not count
+   toward the 6.
+3. It chains pairs that lie on nearly the same diagonal. Two consecutive pairs of a chain may be 10 kb
+   apart, not counting masked bases, and may differ in copy distance by 30 kb. It then joins chains
+   across breaks of up to 20 kb, with a change of copy distance of up to 40 kb, when the break is at
+   most twice as long as the shorter of the two chains and the change of copy distance at most as long.
+4. It covers the sequence with both copies of every chain and keeps a chain only if its first copy starts
+   and its second copy ends in one contiguously covered stretch. Each such stretch with chains left is a
+   call. Two copies separated by unique sequence fail this test.
+5. It traces units, aligns each unit to the next, and assigns a class (below).
+
+### The record
+`FILE` holds `{"LongArrays": [...]}`. Coordinates are 0-based and `End` is exclusive.
+
+| field | meaning |
+|---|---|
+| `SequenceName`, `Start`, `End` | the call |
+| `Class` | `array`, `duplication` or `partial` (below) |
+| `Period`, `PeriodP10`, `PeriodP90` | median, 10th and 90th percentile of the distance from a position to its nearest chained copy downstream, over the call in 500 bp steps |
+| `Copies` | (`End` - `Start`) / `Period`. This is the call's length in median periods, not a count of units |
+| `AlignedFraction`, `Identity` | medians of the per-unit values below |
+| `MaskedFraction` | the fraction of the call inside the hybrid's calls |
+| `Units` | one tiling of the call into units: `Start`, `End`, `Orientation` (always `+`), and `AlignedFraction` and `Identity` against the next unit (`null` for the last) |
+| `Indels` | stretches of 1 kb or more that do not align between a unit and the next: `Unit` (index of the earlier unit), `Start` and `Length` in it, `NextStart` and `NextLength` in the next unit |
+| `Representative` | `Start` and `End` of one unit: the unit, other than the last, with the highest mean `AlignedFraction` x `Identity` to its neighbours |
+| `RepresentativeDepth` | for each 5 kb of the representative unit, the number of chains that cover it |
+
+There is no consensus sequence. To get a unit's sequence, cut `Representative` out of the input.
+
+**Units depend on where tracing starts.** The caller steps from `Start` one copy at a time, following the
+chain whose copy distance is nearest the period. In an array of equal copies this gives the copies. In a
+mosaic array it gives one of several possible tilings. The 3.6 Mb array on mouse chr1 (CM166248.1, near
+93.7 Mb) has a unit of about 190 kb made of two modules, and some copies carry an extra module or have
+the modules shuffled; its traced units run from 34 kb to 336 kb, and tracing from another point gives
+another list. Use `Period`, `PeriodP10` and `PeriodP90` to describe such an array, since they do not
+depend on a starting point. When no chain covers the next boundary, tracing stops and the rest of the
+call is in no unit.
+
+**Alignment and class.** The caller aligns each unit to the next along the chained 20-mer matches from
+the one into the other. It aligns the stretch between two consecutive matches by edit distance when the
+two sides differ in length by less than 1 kb. Otherwise, or when more than about a quarter of the bases
+differ, it leaves the stretch unaligned and lists it in `Indels`. `AlignedFraction` is the number of bases
+of the unit aligned to a base of the next unit (matched or not; bases opposite a gap do not count),
+over the length of the shorter of the two units. `Identity` is matches / (matches + mismatches +
+gap openings).
+
+| class | rule |
+|---|---|
+| `array` | `Copies` at least 2.5 and `AlignedFraction` at least 0.5 |
+| `duplication` | `Copies` under 2.5 and `AlignedFraction` at least 0.5 |
+| `partial` | `AlignedFraction` from 0.2 to 0.5: copies that share only part of the unit |
+
+A call with `AlignedFraction` under 0.2 is not reported. `RepresentativeDepth` counts same-strand matches
+to other places in the call, earlier or later. Each word is paired with at most 6 later copies, so in a
+long array the depth stops near 12. A depth of 0 marks a part of the unit with no chained copy.
+
+### Results on two assemblies
+On CHM13 v2.0 (24 chromosomes) the default settings gave 161 calls: 61 `array`, 70 `duplication` and
+30 `partial`, with periods from 10 kb to 1.6 Mb. Of these, 61 have a period of 30 kb or more. The calls
+include the rDNA arrays on the five acrocentric chromosomes (on chr13: 5,770,569-9,347,980, period
+46,970, 76 copies). The run took 9 minutes on 64 threads with a peak of 24 GB, nearly all of it the
+hybrid. On the mouse T2T chr1 it gave 19 calls, 5 of them with a period of 30 kb or more. The largest is 93,709,113-97,298,780 with a
+median period of 191,553 (10th to 90th percentile 114 kb to 469 kb) and class `array`. In a separate
+analysis of that array by landmark sequences its ends are at 93,661,482 and 97,298,784, so the call starts
+47.6 kb late and ends 4 bp early.
+
+### Limits
+- We checked the calls with periods of 30 kb and more on CHM13 one by one against a Python prototype and
+  by direct alignment. We have not checked the calls from 10 to 30 kb in that way.
+- The search needs exact 20-mer matches between copies. On random sequence with substitutions only, four
+  60 kb copies were found in 5 of 5 trials when copies differed at 20% of positions, and in 0 of 5 at
+  24%. Real copies with indels and internal repeats are harder: the least similar pair among the
+  human calls of 30 kb and more had an `Identity` of 0.80. The Python prototype of this search lost simulated arrays whose
+  copies, with indels, differed by more than 10 to 15%; we have not repeated that test with this code.
+- The start and end are those of the first and last chained match, so they can fall short of the true
+  ends by the distance to the nearest sampled match, or by more where the outer copies are diverged.
+- A call needs a median period of at least `--long-min-period`. A call whose period is near the cutoff
+  can pass or fail with small changes in the settings: the median period of one mouse call is 31,492
+  with `--long-max-lag 2000000` and 29,225 with the default.
+- `LongArrays` uses same-strand copies only. Copies in the opposite orientation are reported only with
+  `--long-inverted`.
+- On CHM13 chr1 (248 Mb) the search alone took 17 s on one thread and 3 s on 16, with a peak of 0.63 GB
+  including the sequence. For chr21 at `-t 1`, `--long-units` added 5 s to a run of 197 s and raised
+  peak memory from 0.37 GB to 0.53 GB. The result is the same at any thread count.
+
 ## As a library
 The hybrid is also in the `ultra_repeats` library, as the module `ultra_repeats::ultrafast`. The command
 calls `ultrafast::hybrid` and writes the result. Releases after 0.3.0 on crates.io include the module. To
@@ -146,6 +315,18 @@ h.write_bpaf(std::fs::File::create("genome.bpaf")?)?;   // the alignments, as --
 options. `Hybrid` also holds the sequences read (`seqs`) and every FasTAN array before merging (`arrays`).
 `hybrid` takes a file path because ULTRA reads the FASTA itself. The lower-level steps are public too:
 `annotate` (FasTAN + consensus), `run_ultra`, `read_ultra_json` and `to_ultra_json` (merge and score).
+
+The long-unit search is `Hybrid::long_arrays`, which masks the hybrid's calls as `--long-units` does. It can
+also run alone, with any mask or none:
+```rust
+use ultra_repeats::ultrafast::longtan::{long_arrays, LongOptions};
+let masked: Vec<(usize, usize)> = Vec::new();   // intervals to ignore, 0-based, end exclusive
+for a in long_arrays(&seq, &masked, &LongOptions::default()) {   // seq: &[u8]
+    println!("{}\t{}\t{}\t{:?}", a.start, a.end, a.period, a.class);
+}
+```
+`long_arrays_in` does the same for a list of records and sets each call's `sequence_name`;
+`examples/long_arrays.rs` runs it on a FASTA file with an optional BED mask.
 
 ## Performance
 Benchmarked on the ULTRA paper's nine genomes and their shuffled copies, scored at periods ≤ 500 as in the
@@ -185,6 +366,8 @@ thread per sequence; CPU is the total over all jobs.
 - `src/ultrafast/fastan.rs` is a port of FasTAN 0.8 (`FasTAN.c`, and daligner's `align.c` wave aligner).
   Gene Myers' BSD-style notice is kept in the file and in `LICENSE-FASTAN`, which the crates.io package
   and the release downloads include.
+- `src/ultrafast/longtan.rs` (the long-unit search) is new code, ported from a Python prototype written
+  for this project.
 - `src/ultrafast/consensus.rs` and `src/ultrafast/deltas.rs` are new code. The consensus vote follows the rule of TRF's
   `get_consensus` (Benson 1999; TRF 4.09 `tr30dat.c`): a column takes the plurality of A/C/G/T/gap, and
   an insertion is added where at least half the copies have one. That rule was reimplemented, not copied;
