@@ -61,7 +61,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "bpaf-format"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Dfam-consortium/bpaf-format.git?branch=v1-blocks#e2167cd537c98a941a22a1698161cdd18a8dd244"
+source = "git+https://github.com/Dfam-consortium/bpaf-format?tag=v1.0.0-draft#e2c66706945e509c52fd1373f9fb7d1d37a1f1e1"
 dependencies = [
  "zstd",
 ]
