@@ -7,7 +7,8 @@
 //! The inputs are those of `ultrafast_hybrid.rs` and of
 //! `ultrafast_cases.rs::several_records_n_runs_and_subrepeats`. Each case runs
 //! with the default thread count, and with `-t 1` and `-t 3`, which must give
-//! the same bytes. A file that is not text (BPAF) is stored as hex.
+//! the same bytes. A BPAF file is stored as the reference reader decodes it, but
+//! for its metadata.
 
 mod common {
     pub mod snapshot;
@@ -135,10 +136,14 @@ fn run(dir: &Path, input: &[u8], args: &[String]) -> Outcome {
     Outcome { code: output.status.code(), stdout: output.stdout, stderr: output.stderr, files }
 }
 
-/// Text as it is; other bytes (a BPAF file) as hex, 32 bytes to a line.
+/// Text as it is; a BPAF file as the reference reader decodes it (see
+/// [`bpaf_text`]); any other bytes as hex, 32 bytes to a line.
 fn text_or_hex(bytes: Vec<u8>) -> Vec<u8> {
     if std::str::from_utf8(&bytes).is_ok() {
         return bytes;
+    }
+    if bytes.starts_with(b"BPAF\x01\x01") {
+        return bpaf_text(bytes).into_bytes();
     }
     let mut out = format!("hex of {} bytes\n", bytes.len());
     for line in bytes.chunks(32) {
@@ -146,6 +151,53 @@ fn text_or_hex(bytes: Vec<u8>) -> Vec<u8> {
         out.push('\n');
     }
     out.into_bytes()
+}
+
+/// A BPAF version 1 file as text: its sort order, sequence tables (units with
+/// their letters), records and tags. The metadata is listed by key only: it
+/// holds the program's version and its command line, with the path of the
+/// test binary and the thread count.
+fn bpaf_text(bytes: Vec<u8>) -> String {
+    use bpaf_format::{SequenceSource, Strand};
+    use std::fmt::Write;
+    let r = bpaf_format::v1::Reader::from_vec(bytes).expect("a BPAF version 1 file");
+    let mut out = format!("BPAF version 1, sorted {:?}\n", r.sort_order());
+    let keys: Vec<&str> = r.meta().iter().map(|(k, _)| k.as_str()).collect();
+    writeln!(out, "metadata keys: {keys:?}; query file {:?}", r.query_file()).unwrap();
+    for q in r.queries() {
+        let md5 = q.md5.map(|m| bpaf_format::hex(&m)).unwrap_or_default();
+        writeln!(out, "query {} length {:?} md5 {md5} stated {} letters {}", q.name, q.length, q.length_stated, q.has_letters).unwrap();
+    }
+    let units = r.target_sequences().unwrap();
+    for t in r.targets() {
+        let n = t.length.unwrap_or(0);
+        let letters = if t.has_letters { units.get(&t.name, 1, n, Strand::Plus).unwrap() } else { String::new() };
+        writeln!(out, "unit {} circular {} length {n} {letters}", t.name, t.circular).unwrap();
+    }
+    for rec in r.records() {
+        let x = rec.unwrap();
+        let c = x.cigar.unwrap();
+        let pairs: Vec<String> = c.pairs.iter().map(|p| format!("{},{}", p.indel, p.match_after)).collect();
+        let tags: Vec<String> = x.tags.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        writeln!(
+            out,
+            "{}:{}-{} {}:{}-{} circular {} score {:?} {} gaps {} {} tags [{}]",
+            x.query_id,
+            x.query_start,
+            x.query_end,
+            x.target_id,
+            x.target_start,
+            x.target_end,
+            x.target_circular,
+            x.score,
+            x.scoring_system.unwrap_or_default(),
+            c.match0,
+            pairs.join(" "),
+            tags.join(" ")
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// The JSON is one line; a backslash and a line break after each record make

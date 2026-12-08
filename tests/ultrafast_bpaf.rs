@@ -131,12 +131,35 @@ fn bpaf_records_match_the_json_calls() {
     assert_eq!(long.gaps(), (1, 1), "{:?}", long.pairs);
     assert!((long.copies() - 10.0).abs() <= 1.0, "{} copies", long.copies());
 
-    // the library writes the same bytes
+    // the satellite's two parts share a call number; no other record has one
+    assert!(sat[0].call.is_some() && sat[0].call == sat[1].call);
+    assert_eq!(recs.iter().filter(|r| r.call.is_some()).count(), 2);
+    assert!(recs.iter().all(|r| !r.unit_is_copy));
+
+    // every sequence is in the file, in FASTA order, with its length and MD5
+    let file = bpaf_format::v1::Reader::from_vec(bytes.clone()).unwrap();
+    let queries: Vec<_> = file.queries().map(|q| (q.name.clone(), q.length, q.md5, q.length_stated)).collect();
+    let want: Vec<_> = seqs
+        .iter()
+        .map(|(n, s)| (n.to_string(), Some(s.len() as u64), Some(bpaf_format::sequence_md5(s)), false))
+        .collect();
+    assert_eq!(queries, want);
+    assert!(file.meta().iter().any(|(k, v)| k == "program" && v.starts_with("ultrafast (ultra-rs ")));
+    assert_eq!(file.query_file(), Some(fa.to_str().unwrap()));
+
+    // the library writes the same records
     let opt = ultrafast::HybridOptions { threads: 3, ..Default::default() };
     let h = ultrafast::hybrid(fa.to_str().unwrap(), &opt).unwrap();
     let mut lib = Vec::new();
     h.write_bpaf(&mut lib).unwrap();
-    assert_eq!(lib, bytes, "library and command disagree");
+    let key = |r: &bpaf_decode::Rec| {
+        (r.query.clone(), r.q_start, r.q_len, r.unit_id.clone(), r.t_start, r.t_len, r.score, r.match0, r.pairs.clone(), r.call)
+    };
+    assert_eq!(
+        bpaf_decode::read(&lib).iter().map(key).collect::<Vec<_>>(),
+        recs.iter().map(key).collect::<Vec<_>>(),
+        "library and command disagree"
+    );
 }
 
 /// Calls may overlap, and a call's parts start after the call does, so writing
@@ -154,6 +177,7 @@ fn bpaf_records_are_in_order_of_start() {
         matrix: None,
         sub_repeats: subs.iter().map(|&(start, u)| ultrafast::SubRepeat { start, consensus: u.into() }).collect(),
         scored_alignment: None,
+        unit_is_copy: false,
     };
     let mut s1 = b"AC".repeat(20);
     s1.extend(b"AG".repeat(20));
@@ -184,4 +208,59 @@ fn bpaf_records_are_in_order_of_start() {
         got,
         [s("s1", 0, 40), s("s1", 0, 40), s("s1", 10, 30), s("s1", 40, 80), s("s1", 60, 80), s("s1", 80, 140), s("s2", 0, 30), s("s2", 4, 24), s("s2", 30, 60)]
     );
+}
+
+/// Above `--max-cons-period` a FasTAN array keeps its middle copy as its unit,
+/// which the `unit_source` tag says; `--bpaf-embed-repeats` stores the sequence of
+/// every call, its letters as they are in the FASTA (soft-masking aside).
+#[test]
+fn bpaf_copy_units_and_embedded_repeats() {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("uf_bpaf_embed");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    let mut st = 5u64;
+    let unit = bases(&mut st, 60);
+    let mut array = unit.repeat(12);
+    array[300] = if array[300] == b'A' { b'C' } else { b'A' };
+    let mut seq = bases(&mut st, 1000);
+    seq.extend(b"TC".repeat(30));
+    seq.extend(bases(&mut st, 800));
+    seq.extend(&array);
+    seq.extend(bases(&mut st, 1000));
+    let mut text = b">s1 words\n".to_vec();
+    for line in seq.chunks(60) {
+        text.extend(line.iter().map(|c| c.to_ascii_lowercase()));
+        text.push(b'\n');
+    }
+    fs::write(d.join("in.fa"), text).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ultrafast"))
+        .current_dir(&d)
+        .args(["--max-cons-period", "30", "--bpaf", "out.bpaf", "--bpaf-embed-repeats", "-o", "out.json", "in.fa"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let bytes = fs::read(d.join("out.bpaf")).unwrap();
+    let file = bpaf_format::v1::Reader::from_vec(bytes.clone()).unwrap();
+
+    // the period-60 array has its middle copy as unit; the (TC)n call a consensus
+    let recs: Vec<_> = file.records().map(|r| r.unwrap()).collect();
+    let copy = |r: &bpaf_format::Record| r.tags.iter().any(|t| t.0 == "unit_source" && t.1 == bpaf_format::TagValue::Text("copy".into()));
+    let long: Vec<_> = recs.iter().filter(|r| file.target_info(&r.target_id).unwrap().length == Some(60)).collect();
+    assert_eq!(long.len(), 1, "{recs:?}");
+    assert!(copy(long[0]));
+    assert!(recs.iter().filter(|r| !std::ptr::eq(*r, long[0])).all(|r| !copy(r)));
+
+    // each record's bases are stored, and are the FASTA's
+    let q = file.query_info("s1").unwrap();
+    assert!(q.has_letters && q.partial && q.md5 == Some(bpaf_format::sequence_md5(&seq)));
+    let stored = file.query_sequences().unwrap();
+    use bpaf_format::SequenceSource;
+    for r in &recs {
+        let got = stored.get("s1", r.query_start, r.query_end, bpaf_format::Strand::Plus).unwrap();
+        assert_eq!(got.as_bytes(), &seq[r.query_start as usize - 1..r.query_end as usize]);
+    }
+    // the file is not stored whole
+    let total: u64 = stored.stretches("s1").unwrap().iter().map(|(a, b)| b - a + 1).sum();
+    assert!(total < seq.len() as u64 / 2, "{total} of {} bases stored", seq.len());
 }

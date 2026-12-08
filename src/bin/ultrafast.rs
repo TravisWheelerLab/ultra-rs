@@ -45,6 +45,10 @@ struct Args {
     /// per call or sub-repeat; the units are stored in the file)
     #[arg(long, value_name = "FILE")]
     bpaf: Option<String>,
+    /// With --bpaf, also store the sequence of every call (the input's letters
+    /// over its span) in the file, so the alignments can be read without the FASTA
+    #[arg(long, requires = "bpaf")]
+    bpaf_embed_repeats: bool,
 
     /// Maximum consensus refinement rounds
     #[arg(long, default_value_t = 6, help_heading = "Consensus",
@@ -245,7 +249,10 @@ fn main() -> Result<()> {
     if let Some(path) = &a.bpaf {
         let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
         // the alignments run on -t threads, as the calls did
-        rayon::ThreadPoolBuilder::new().num_threads(a.threads).build()?.install(|| h.write_bpaf(&mut w))?;
+        let mut opts = ultra_repeats::bpaf::BpafOptions::for_program("ultrafast");
+        opts.query_file = (a.input != "-").then(|| a.input.clone());
+        opts.embed_repeats = a.bpaf_embed_repeats;
+        rayon::ThreadPoolBuilder::new().num_threads(a.threads).build()?.install(|| h.write_bpaf_with(&mut w, &opts))?;
         w.flush()?;
     }
     Ok(())

@@ -116,13 +116,23 @@ windows shorter than three units.
   cost at which two calls are joined).
 
 ### Alignments (`--bpaf`)
-`--bpaf FILE` also writes every call aligned to its consensus unit, as a BPAF (version 0) file in the layout
+`--bpaf FILE` also writes every call aligned to its consensus unit, as a BPAF (version 1) file in the layout
 `ultra --bpaf` uses (see the main README): one record per call, or per `SubRepeats` entry, with the sequence
-as the query, the unit as the target, and the `TARGET_CIRCULAR` flag. The units are stored in the file. Each
-record carries the call's `Score`. Records are in order of start, then end, on each sequence, so where calls
-overlap a call's parts are not always next to one another; the scoring system is `ultra`, or the matrix name for calls scored with
-`--delta-model te`. The alignments are made after the calls, on `-t` threads (about 15 s more on a run of
-52 s for a 24 Mb simulated genome at 8 threads).
+as the query and the unit as a circular target. The units are stored in the file, and every sequence is listed
+with its length and MD5. Each record carries the call's `Score`; the scoring system is `ultra`, or the matrix
+name for calls scored with `--delta-model te`. Records are in order of start, then end, on each sequence, so
+where calls overlap a call's parts are not always next to one another; the parts of one call share a number in
+the `call` tag. A FasTAN array with a period above `--max-cons-period` has its middle copy as its unit, not a
+consensus, and its record has the tag `unit_source` = `copy`. Every FasTAN call is written, whatever its unit.
+
+`--bpaf-embed-repeats` also stores the sequence of every call, the input's letters over the call's span, as
+stretches of the sequence it is on, so the alignments can be read without the FASTA. The rest of the sequence
+is not stored. The letters are stored as they are in the input, upper-cased. A sequence with a letter BPAF
+can't store (anything but `ACGT` and the IUPAC codes) gets no bases stored, with a warning: its letters are
+never changed to fit.
+
+The alignments are made after the calls, on `-t` threads (about 15 s more on a run of 52 s for a 24 Mb
+simulated genome at 8 threads).
 
 ## As a library
 The hybrid is also in the `ultra_repeats` library, as the module `ultra_repeats::ultrafast`. The command
@@ -141,6 +151,7 @@ for r in &h.repeats {   // ULTRA's JSON records, sorted by sequence and start
 }
 h.write_json(std::io::stdout())?;   // the same JSON the command writes
 h.write_bpaf(std::fs::File::create("genome.bpaf")?)?;   // the alignments, as --bpaf writes them
+// or h.write_bpaf_with(file, &ultra_repeats::bpaf::BpafOptions { embed_repeats: true, ..Default::default() })
 ```
 `HybridOptions::default()` matches the command's defaults; its fields correspond to the command-line
 options. `Hybrid` also holds the sequences read (`seqs`) and every FasTAN array before merging (`arrays`).

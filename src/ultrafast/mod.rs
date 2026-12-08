@@ -269,6 +269,7 @@ impl crate::writers::RepeatFileWriter for Collect {
             matrix: None,
             sub_repeats,
             scored_alignment: None,
+            unit_is_copy: false,
         };
         self.0.lock().expect("collector lock").push(rec);
         Ok(())
@@ -394,6 +395,11 @@ pub struct UltraRecord {
     /// the alignment stored with it. Its own `score` field is not set.
     #[serde(skip)]
     pub scored_alignment: Option<crate::wrap_align::Alignment>,
+    /// ultrafast only, not written to the JSON: `consensus` is one copy of the array
+    /// (its middle copy), not a consensus. So for a FasTAN array with a period above
+    /// `max_cons_period`, or every FasTAN array when no consensus is called.
+    #[serde(skip)]
+    pub unit_is_copy: bool,
 }
 
 /// A scoring path as the alignment type BPAF output takes.
@@ -967,7 +973,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
     }
     let fivs: Vec<Vec<(usize, usize)>> = fivs.into_iter().map(merge).collect();
     // (seq index, start, end, unit, period, filler record whose deltas to keep, re-vote the unit, parts,
-    //  is a filler call)
+    //  is a filler call, deltas already computed, the unit is a copy and not a consensus)
     let kept: Vec<bool> = calls
         .iter()
         .zip(&verdicts)
@@ -978,7 +984,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
     for v in &verdicts {
         v.1.iter().for_each(|&i| beaten[i] = true);
     }
-    type Job<'a> = (usize, usize, usize, Vec<u8>, usize, Option<&'a UltraRecord>, bool, Vec<(usize, Vec<u8>)>, bool, Option<&'a (Vec<f64>, Vec<deltas::Op>)>);
+    type Job<'a> = (usize, usize, usize, Vec<u8>, usize, Option<&'a UltraRecord>, bool, Vec<(usize, Vec<u8>)>, bool, Option<&'a (Vec<f64>, Vec<deltas::Op>)>, bool);
     // A kept FasTAN call that did not win the comparison above was kept by the coverage
     // rule for its whole span. When it was split where its unit changes, the rule is
     // applied to each part as well: a part that filler calls cover more than half of is
@@ -992,14 +998,14 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
             uncovered_pieces(c.end - c.start, &c.parts, |a, b| covered(c.start + a, c.start + b, &fivs[c.seq]) > 0.5)
         };
         match pieces {
-            None => jobs.push((c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref().or(prescored[i].1.as_ref()))),
+            None => jobs.push((c.seq, c.start, c.end, c.unit.clone(), period_of(c), None, false, c.parts.clone(), false, verdicts[i].2.as_ref().or(prescored[i].1.as_ref()), c.cons.is_none())),
             Some(pieces) => {
                 for (a, b, unit, parts) in pieces {
                     let period = unit.len();
                     if !cutoffs.long_enough(b - a, period) {
                         continue;
                     }
-                    jobs.push((c.seq, c.start + a, c.start + b, unit, period, None, false, parts, false, None));
+                    jobs.push((c.seq, c.start + a, c.start + b, unit, period, None, false, parts, false, None, false));
                 }
             }
         }
@@ -1021,14 +1027,14 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
         let keep = keep_filler_deltas && f.position_score_deltas.len() == f.length && e == f.start + f.length;
         let revote = filler_cons.is_some_and(|o| f.period >= 1 && f.period <= o.max_cons_period);
         let fparts = f.sub_repeats.iter().filter(|x| x.start < e - s).map(|x| (x.start, x.consensus.as_bytes().to_vec())).collect();
-        jobs.push((si, s, e, f.consensus.as_bytes().to_vec(), f.period, keep.then_some(f), revote, fparts, true, None));
+        jobs.push((si, s, e, f.consensus.as_bytes().to_vec(), f.period, keep.then_some(f), revote, fparts, true, None, false));
         nfill += 1;
     }
     jobs.sort_by_key(|j| (j.0, j.1, j.2));
     let out: anyhow::Result<Vec<Option<UltraRecord>>> = jobs
         .par_iter()
         .with_max_len(1)
-        .map(|(si, s, e, unit, period, kept, revote, parts, is_filler, scored)| {
+        .map(|(si, s, e, unit, period, kept, revote, parts, is_filler, scored, unit_is_copy)| {
             let seq = &recs[*si].seq;
             let (unit, period, parts) = match (revote, filler_cons, filler_split) {
                 (true, Some(o), _) => {
@@ -1085,6 +1091,7 @@ pub fn to_ultra_json(recs: &[Record], calls: &[Call], filler: &[UltraRecord], me
                 matrix,
                 sub_repeats,
                 scored_alignment,
+                unit_is_copy: *unit_is_copy,
             }))
         })
         .collect();
@@ -1217,36 +1224,45 @@ impl Hybrid {
     /// The merged calls as BPAF: each call aligned to its consensus unit, one
     /// record per call or per sub-repeat, with the call's Score (see
     /// [`crate::bpaf`]). The units are stored in the file; the input
-    /// sequences are not. The alignments are made here, on the current rayon
-    /// pool.
-    pub fn write_bpaf<W: std::io::Write>(&self, mut w: W) -> anyhow::Result<()> {
+    /// sequences are not, but their lengths and MD5s are. The alignments are
+    /// made here, on the current rayon pool.
+    pub fn write_bpaf<W: std::io::Write>(&self, w: W) -> anyhow::Result<()> {
+        self.write_bpaf_with(w, &crate::bpaf::BpafOptions::default())
+    }
+
+    /// As [`write_bpaf`](Self::write_bpaf), with the file's metadata and,
+    /// with `opts.embed_repeats`, the sequence of every call stored too.
+    pub fn write_bpaf_with<W: std::io::Write>(&self, w: W, opts: &crate::bpaf::BpafOptions) -> anyhow::Result<()> {
         use crate::bpaf::{TandemRecord, TandemWriter};
         let seq_of: std::collections::HashMap<&str, &[u8]> =
             self.seqs.iter().filter(|r| !r.seq.is_empty()).map(|r| (r.name.as_str(), r.seq.as_slice())).collect();
-        let mut bw = TandemWriter::new();
-        bw.write_header(&mut w)?;
+        let mut bw = TandemWriter::new(w, opts)?;
+        // every sequence, in file order, with its length and MD5
+        for r in self.seqs.iter().filter(|r| !r.seq.is_empty()) {
+            bw.add_query_sequence(&r.name, &r.seq)?;
+        }
         // Records are written in order of start (then end) within a sequence. A call's
         // parts start after it does, and calls may overlap, so a part is held back
-        // until no later call can start before it: (call, start, end, part).
-        type Held<'a> = (&'a UltraRecord, usize, usize, crate::wrap_align::Part);
+        // until no later call can start before it: (call, start, end, part, call number).
+        type Held<'a> = (&'a UltraRecord, usize, usize, crate::wrap_align::Part, Option<u64>);
         let mut held: Vec<Held> = Vec::new();
-        #[allow(clippy::needless_lifetimes)]
-        fn write<'a, W: std::io::Write>(bw: &mut TandemWriter, w: &mut W, recs: impl Iterator<Item = Held<'a>>) -> anyhow::Result<()> {
-            for (r, start, _, part) in recs {
-                bw.write_record(
-                    w,
-                    &TandemRecord {
-                        query: &r.sequence_name,
-                        q_start: (start + 1) as u64,
-                        unit: &part.consensus,
-                        alignment: &part.alignment,
-                        score: Some(r.score as f32),
-                        scoring: r.matrix.as_deref().unwrap_or(BPAF_ULTRA_SCORING),
-                    },
-                )?;
+        let mut calls = 0u64;
+        let write = |bw: &mut TandemWriter<W>, recs: std::vec::Drain<Held>| -> anyhow::Result<()> {
+            for (r, start, _, part, call) in recs {
+                bw.write_record(&TandemRecord {
+                    query: &r.sequence_name,
+                    q_start: (start + 1) as u64,
+                    unit: &part.consensus,
+                    alignment: &part.alignment,
+                    score: Some(r.score as f32),
+                    scoring: r.matrix.as_deref().unwrap_or(BPAF_ULTRA_SCORING),
+                    call,
+                    unit_is_copy: r.unit_is_copy,
+                    bases: seq_of.get(r.sequence_name.as_str()).map(|s| &s[start.min(s.len())..]),
+                })?;
             }
             Ok(())
-        }
+        };
         // in batches, so the alignments held at once stay few
         for batch in self.repeats.chunks(1024) {
             let aligned: Vec<_> = batch
@@ -1258,16 +1274,20 @@ impl Hybrid {
                 // the calls are sorted by start, so every record that starts before
                 // this call (or is on an earlier sequence) can be written now
                 let ready = held.partition_point(|h: &Held| h.0.sequence_name != r.sequence_name || h.1 < start);
-                write(&mut bw, &mut w, held.drain(..ready))?;
+                write(&mut bw, held.drain(..ready))?;
+                let call = (parts.len() > 1).then(|| {
+                    calls += 1;
+                    calls
+                });
                 for part in parts {
                     let key = (start + part.start, start + part.end);
                     let at = held.partition_point(|h| (h.1, h.2) <= key);
-                    held.insert(at, (r, key.0, key.1, part));
+                    held.insert(at, (r, key.0, key.1, part, call));
                 }
             }
         }
-        write(&mut bw, &mut w, held.drain(..))?;
-        bw.finish(&mut w)?;
+        write(&mut bw, held.drain(..))?;
+        bw.finish()?;
         Ok(())
     }
 }
@@ -1491,6 +1511,7 @@ mod tests {
             matrix: None,
             sub_repeats: Vec::new(),
             scored_alignment: None,
+            unit_is_copy: false,
         };
         // 10 copies, one copy with three substitutions that ULTRA left out, 10 copies
         let mut seq = unit.repeat(10);
