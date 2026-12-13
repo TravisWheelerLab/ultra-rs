@@ -61,9 +61,10 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "bpaf-format"
 version = "1.0.0"
-source = "git+https://github.com/Dfam-consortium/bpaf-format?tag=1.0.0#9b83d5a1f33914a30cbfc8d96c886a0910002c45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35b4ff203f261ed8279128818910ca422a998c895519e3f882a17a211d53bc3"
 dependencies = [
- "zstd-pure",
+ "rusted-zstd",
 ]
 
 [[package]]
@@ -212,6 +213,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusted-zstd"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19318484b9a84e0f0d6a118c3efd15c2ee796cda283a875bcecf2dc2f9eb0b4f"
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -315,8 +322,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zstd-pure"
-version = "0.1.0"
-source = "git+https://github.com/Dfam-consortium/bpaf-format?tag=1.0.0#9b83d5a1f33914a30cbfc8d96c886a0910002c45"
