@@ -17,7 +17,8 @@ pub const ULTRA_SCORING: &str = "ultra";
 /// with the repeat's score. The alignment is made here, when the repeat is
 /// written, so runs without BPAF output do no extra work.
 ///
-/// Records are written in order of start, then end, on each sequence. Repeats
+/// Records are written in order of start, then end, on each sequence (so the
+/// file is marked sorted by query, unless two sequences share a name). Repeats
 /// arrive in order of sequence and start, but a repeat's later parts can start
 /// after the next repeat does (repeats can overlap), so each part is held back
 /// until no repeat still to come can start before it.
@@ -84,6 +85,9 @@ pub use super::sequence_id;
 impl RepeatFileWriter for BPAFFileWriter {
     fn initialize_writer(&mut self, settings: &Settings, out: &mut dyn Write) -> io::Result<()> {
         let mut opts = BpafOptions::for_program("ultra");
+        // Two sequences with one name share a query, and the second one's
+        // records start over: the file is then left unsorted rather than refused.
+        opts.any_order = true;
         if !settings.in_file.is_empty() {
             opts.query_file = Some(settings.in_file.clone());
         }
@@ -103,7 +107,7 @@ impl RepeatFileWriter for BPAFFileWriter {
         let query = sequence_id(&repeat.sequence_name);
         let first = *self.seen.entry(query.to_string()).or_insert(repeat.sequence_id);
         if first != repeat.sequence_id && self.warned.insert(query.to_string()) {
-            eprintln!("Warning: more than one sequence is named {query:?}; their repeats share one query in the BPAF file");
+            eprintln!("Warning: more than one sequence is named {query:?}; their repeats share one query in the BPAF file, which is then not sorted by query");
         }
         // every held part that starts before this repeat (or is on an earlier
         // sequence) can be written now

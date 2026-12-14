@@ -32,6 +32,14 @@ fn invalid(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("BPAF: {e}"))
 }
 
+/// A library error as an I/O error. Its message already starts with `BPAF: `.
+fn lib(e: bpaf_format::Error) -> io::Error {
+    match e {
+        bpaf_format::Error::Io(e) => e,
+        e => io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
+    }
+}
+
 /// The record coordinates and CIGAR of a wraparound alignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Encoded {
@@ -153,6 +161,10 @@ pub struct BpafOptions {
     /// Store the sequence of every repeat (the input's letters over the
     /// repeat's span), as stretches of the sequence it is on.
     pub embed_repeats: bool,
+    /// Accept records in any order. The file is then marked sorted by query
+    /// only if they came in that order. Without this a record out of order is
+    /// an error.
+    pub any_order: bool,
 }
 
 impl BpafOptions {
@@ -191,7 +203,7 @@ pub struct TandemRecord<'a> {
 
 /// Writes a BPAF file of tandem repeat records. Records must come in order
 /// of sequence, then start: the file is marked sorted by query, and a record
-/// out of order is an error.
+/// out of order is an error (unless [`BpafOptions::any_order`] is set).
 pub struct TandemWriter<W: Write> {
     w: v1::Writer<W>,
     /// Stored unit -> its target id.
@@ -207,8 +219,9 @@ impl<W: Write> TandemWriter<W> {
     /// Starts a file on `sink` (written front to back), compressed with
     /// Zstandard.
     pub fn new(sink: W, opts: &BpafOptions) -> io::Result<Self> {
-        let options = v1::Options { require_sort: Some(SortOrder::Query), ..v1::Options::default() };
-        let mut w = v1::Writer::new(sink, options).map_err(invalid)?;
+        let require_sort = (!opts.any_order).then_some(SortOrder::Query);
+        let options = v1::Options { require_sort, ..v1::Options::default() };
+        let mut w = v1::Writer::new(sink, options).map_err(lib)?;
         if !opts.program.is_empty() {
             w.set_meta(meta_key::PROGRAM, &opts.program);
         }
@@ -230,7 +243,7 @@ impl<W: Write> TandemWriter<W> {
 
     fn describe(&mut self, query: &str) -> io::Result<()> {
         if !self.queries.contains(query) {
-            self.w.describe_query(query, Alphabet::Nucleotide, None).map_err(invalid)?;
+            self.w.describe_query(query, Alphabet::Nucleotide, None).map_err(lib)?;
             self.queries.insert(query.to_string());
         }
         Ok(())
@@ -241,13 +254,13 @@ impl<W: Write> TandemWriter<W> {
     /// the sequence table fixed by this call.
     pub fn add_query_sequence(&mut self, name: &str, letters: &[u8]) -> io::Result<()> {
         self.queries.insert(name.to_string());
-        self.w.add_query_sequence(name, Alphabet::Nucleotide, letters, false).map_err(invalid)
+        self.w.add_query_sequence(name, Alphabet::Nucleotide, letters, false).map_err(lib)
     }
 
     /// Records the length and MD5 of a sequence, counted while it was read.
     pub fn add_query_digest(&mut self, name: &str, length: u64, md5: [u8; 16]) -> io::Result<()> {
         self.queries.insert(name.to_string());
-        self.w.add_query_digest(name, Alphabet::Nucleotide, length, md5).map_err(invalid)
+        self.w.add_query_digest(name, Alphabet::Nucleotide, length, md5).map_err(lib)
     }
 
     fn target(&mut self, unit: &[u8]) -> io::Result<String> {
@@ -262,8 +275,8 @@ impl<W: Write> TandemWriter<W> {
             name = format!("{base}.{k}");
             k += 1;
         }
-        self.w.add_target_sequence(&name, Alphabet::Nucleotide, unit, true).map_err(invalid)?;
-        self.w.set_target_circular(&name).map_err(invalid)?;
+        self.w.add_target_sequence(&name, Alphabet::Nucleotide, unit, true).map_err(lib)?;
+        self.w.set_target_circular(&name).map_err(lib)?;
         self.units.insert(unit.to_vec(), name.clone());
         Ok(name)
     }
@@ -304,7 +317,7 @@ impl<W: Write> TandemWriter<W> {
         if r.unit_is_copy {
             rec.tags.push((tandem::TAG_UNIT_SOURCE.to_string(), TagValue::Text(tandem::UNIT_SOURCE_COPY.to_string())));
         }
-        self.w.write_record(&rec).map_err(invalid)?;
+        self.w.write_record(&rec).map_err(lib)?;
         if self.embed_repeats {
             if let Some(b) = r.bases.filter(|b| b.len() as u64 >= e.q_len) {
                 // A repeat whose letters BPAF cannot store is left out, with a
@@ -322,7 +335,7 @@ impl<W: Write> TandemWriter<W> {
 
     /// Writes the tail. Call once, last.
     pub fn finish(self) -> io::Result<W> {
-        self.w.finish().map_err(invalid)
+        self.w.finish().map_err(lib)
     }
 }
 
@@ -460,6 +473,34 @@ mod tests {
         // the bases of both records, as one stretch
         let seqs = r.query_sequences().unwrap();
         assert_eq!(seqs.stretches("chr1"), Some(vec![(101, 114)]));
+    }
+
+    #[test]
+    fn order_and_errors() {
+        let a = alignment(2, 0, &[(Op::Aligned, 6)]);
+        let rec = |q_start| TandemRecord {
+            query: "s",
+            q_start,
+            unit: b"CA",
+            alignment: &a,
+            score: None,
+            scoring: "ultra",
+            call: None,
+            unit_is_copy: false,
+            bases: None,
+        };
+        // out of order: refused, with the library's message prefixed once
+        let mut w = TandemWriter::new(Vec::new(), &BpafOptions::default()).unwrap();
+        w.write_record(&rec(20)).unwrap();
+        let e = w.write_record(&rec(1)).unwrap_err().to_string();
+        assert!(e.starts_with("BPAF: ") && !e.contains("BPAF: BPAF:"), "{e}");
+        // accepted with any_order, and the file is not marked sorted by query
+        let mut w = TandemWriter::new(Vec::new(), &BpafOptions { any_order: true, ..Default::default() }).unwrap();
+        w.write_record(&rec(20)).unwrap();
+        w.write_record(&rec(1)).unwrap();
+        let r = v1::Reader::from_vec(w.finish().unwrap()).unwrap();
+        assert_ne!(r.sort_order(), v1::SortOrder::Query);
+        assert_eq!(r.records().count(), 2);
     }
 
     #[test]

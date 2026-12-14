@@ -127,9 +127,9 @@ consensus, and its record has the tag `unit_source` = `copy`. Every FasTAN call 
 
 `--bpaf-embed-repeats` also stores the sequence of every call, the input's letters over the call's span, as
 stretches of the sequence it is on, so the alignments can be read without the FASTA. The rest of the sequence
-is not stored. The letters are stored as they are in the input, upper-cased. A sequence with a letter BPAF
-can't store (anything but `ACGT` and the IUPAC codes) gets no bases stored, with a warning: its letters are
-never changed to fit.
+is not stored. The letters are stored as they are in the input, upper-cased. A call whose span holds a letter
+BPAF can't store (anything but `ACGT` and the IUPAC codes) gets no bases stored, with a warning; the sequence's
+other calls are stored. Letters are never changed to fit.
 
 The alignments are made after the calls, on `-t` threads (about 15 s more on a run of 52 s for a 24 Mb
 simulated genome at 8 threads).

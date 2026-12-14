@@ -1237,9 +1237,14 @@ impl Hybrid {
         let seq_of: std::collections::HashMap<&str, &[u8]> =
             self.seqs.iter().filter(|r| !r.seq.is_empty()).map(|r| (r.name.as_str(), r.seq.as_slice())).collect();
         let mut bw = TandemWriter::new(w, opts)?;
-        // every sequence, in file order, with its length and MD5
-        for r in self.seqs.iter().filter(|r| !r.seq.is_empty()) {
-            bw.add_query_sequence(&r.name, &r.seq)?;
+        // every sequence, in file order, with its length and MD5; empty ones too,
+        // as `ultra` lists them, but once for each name, and not when a record
+        // holding sequence has the name (`check_names` allows that)
+        let mut listed = std::collections::HashSet::new();
+        for r in &self.seqs {
+            if (!r.seq.is_empty() || !seq_of.contains_key(r.name.as_str())) && listed.insert(r.name.as_str()) {
+                bw.add_query_sequence(&r.name, &r.seq)?;
+            }
         }
         // Records are written in order of start (then end) within a sequence. A call's
         // parts start after it does, and calls may overlap, so a part is held back

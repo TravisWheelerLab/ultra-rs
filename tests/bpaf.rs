@@ -254,3 +254,27 @@ fn records_are_in_order_of_start() {
         r.walk(seq.as_bytes());
     }
 }
+
+/// Two sequences with one name: a warning, as in the other formats, and a file
+/// that holds both sequences' repeats under that name but is not sorted by query.
+#[test]
+fn sequences_sharing_a_name() {
+    use bpaf_format::v1::{Reader, SortOrder};
+    let d = dir("bpaf_dup");
+    let mut st = 7u64;
+    let rep = |u: &str, n: usize| u.repeat(n);
+    let a = [bases(&mut st, 300), rep("CA", 40).into_bytes(), bases(&mut st, 300), rep("GATTA", 20).into_bytes(), bases(&mut st, 200)].concat();
+    let b = [bases(&mut st, 200), rep("TTAGGG", 30).into_bytes(), bases(&mut st, 300)].concat();
+    let fa = format!(">s first\n{}\n>s second\n{}\n", String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+    fs::write(d.join("in.fa"), fa).unwrap();
+    let out = ultra(&d, &["--bpaf", "-o", "out.bpaf", "in.fa"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("more than one sequence is named \"s\""), "{err}");
+    let r = Reader::from_vec(fs::read(d.join("out.bpaf")).unwrap()).unwrap();
+    assert_ne!(r.sort_order(), SortOrder::Query);
+    let q = r.query_info("s").unwrap();
+    assert_eq!((q.length, q.md5), (None, None));
+    let starts: Vec<u64> = r.records().map(|x| x.unwrap().query_start).collect();
+    assert!(starts.len() >= 3 && starts.windows(2).any(|w| w[1] < w[0]), "{starts:?}");
+}

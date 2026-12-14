@@ -60,9 +60,9 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "bpaf-format"
-version = "1.0.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35b4ff203f261ed8279128818910ca422a998c895519e3f882a17a211d53bc3"
+checksum = "cfa1afab53d445aac7b1764ac508d4e38f11e48d7412c4b2932611b59db29d36"
 dependencies = [
  "rusted-zstd",
 ]

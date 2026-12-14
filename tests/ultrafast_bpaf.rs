@@ -264,3 +264,27 @@ fn bpaf_copy_units_and_embedded_repeats() {
     let total: u64 = stored.stretches("s1").unwrap().iter().map(|(a, b)| b - a + 1).sum();
     assert!(total < seq.len() as u64 / 2, "{total} of {} bases stored", seq.len());
 }
+
+/// Every sequence is listed, empty ones too (as `ultra` lists them), once for
+/// each name. An empty record named like a record with sequence is not listed
+/// on its own.
+#[test]
+fn bpaf_lists_empty_sequences() {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("uf_bpaf_empty");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    let mut st = 9u64;
+    let seq = [bases(&mut st, 200), b"CA".repeat(30), bases(&mut st, 200)].concat();
+    let fa = format!(">e\n>x\n{}\n>x\n>e\n>f\n", String::from_utf8_lossy(&seq));
+    fs::write(d.join("in.fa"), fa).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ultrafast"))
+        .current_dir(&d)
+        .args(["--bpaf", "out.bpaf", "-o", "out.json", "in.fa"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let file = bpaf_format::v1::Reader::from_vec(fs::read(d.join("out.bpaf")).unwrap()).unwrap();
+    let table: Vec<(&str, Option<u64>)> = file.queries().map(|q| (q.name.as_str(), q.length)).collect();
+    assert_eq!(table, vec![("e", Some(0)), ("x", Some(seq.len() as u64)), ("f", Some(0))]);
+    assert_eq!(file.query_info("e").unwrap().md5, Some(bpaf_format::sequence_md5(b"")));
+}
