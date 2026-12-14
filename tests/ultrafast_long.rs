@@ -288,8 +288,17 @@ fn mixed_copies_form_one_family() {
     assert_eq!(long_arrays_and_families(&seq, &[], &lo), (long_arrays(&seq, &[], &lo), inv, fams));
 }
 
+/// A BPAF file's records and sequence tables: everything but its metadata,
+/// which holds the command line.
+fn bpaf_content(b: &[u8]) -> String {
+    let r = bpaf_format::v1::Reader::from_vec(b.to_vec()).unwrap();
+    let recs: Vec<_> = r.records().map(|x| x.unwrap()).collect();
+    format!("{:?} {:?} {:?} {:?}", r.queries().collect::<Vec<_>>(), r.targets().collect::<Vec<_>>(), r.sort_order(), recs)
+}
+
 /// `ultrafast --long-units` writes the long arrays and leaves the JSON, TSV and
-/// BPAF outputs as they are without it.
+/// BPAF outputs as they are without it (the BPAF file but for its metadata,
+/// where the two command lines differ).
 #[test]
 fn long_units_leaves_the_other_outputs_unchanged() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("long_units");
@@ -324,7 +333,8 @@ fn long_units_leaves_the_other_outputs_unchanged() {
     for ext in ["json", "tsv", "bpaf"] {
         let (a, b) = (fs::read(dir.join(format!("plain.{ext}"))).unwrap(), fs::read(dir.join(format!("long.{ext}"))).unwrap());
         assert!(!a.is_empty());
-        assert!(a == b, "--long-units changed the {ext} output");
+        let same = if ext == "bpaf" { bpaf_content(&a) == bpaf_content(&b) } else { a == b };
+        assert!(same, "--long-units changed the {ext} output");
     }
     let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(&long).unwrap()).unwrap();
     let calls = j["LongArrays"].as_array().unwrap();
@@ -350,7 +360,9 @@ fn long_units_leaves_the_other_outputs_unchanged() {
     let both = dir.join("long_both.json");
     run("inv", &["--long-units", both.to_str().unwrap(), "--long-inverted"]);
     for ext in ["json", "tsv", "bpaf"] {
-        assert!(fs::read(dir.join(format!("plain.{ext}"))).unwrap() == fs::read(dir.join(format!("inv.{ext}"))).unwrap());
+        let (a, b) = (fs::read(dir.join(format!("plain.{ext}"))).unwrap(), fs::read(dir.join(format!("inv.{ext}"))).unwrap());
+        let same = if ext == "bpaf" { bpaf_content(&a) == bpaf_content(&b) } else { a == b };
+        assert!(same, "--long-inverted changed the {ext} output");
     }
     let jb: serde_json::Value = serde_json::from_str(&fs::read_to_string(&both).unwrap()).unwrap();
     assert_eq!(jb["LongArrays"], j["LongArrays"]);
