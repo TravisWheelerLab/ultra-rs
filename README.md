@@ -274,6 +274,8 @@ Results on the release paper's benchmark genomes (periods up to 500):
 ultrafast -t 16 -o genome.json genome.fa     # ULTRA at periods <= 50 plus FasTAN
 ultrafast -p 0 genome.fa > fastan_only.json  # FasTAN only
 ```
+`ultrafast --long-units long.json` also looks for tandem arrays with units of 10 kb and more that neither finder reports (for example the 47 kb rDNA unit, or a 190 kb unit on mouse chr1), and writes them to a separate JSON file. The main output does not change. See [Long units](docs/ultrafast.md#long-units---long-units).
+
 It is also part of the Rust library (`ultra_repeats::ultrafast::hybrid`). [`docs/ultrafast.md`](docs/ultrafast.md) covers its options, library use and benchmarks. The FasTAN port keeps Gene Myers' licence notice, which is in [`LICENSE-FASTAN`](LICENSE-FASTAN).
 
 ## Citing

@@ -129,6 +129,29 @@ struct Args {
     /// output on the TE scale
     #[arg(long, requires = "filler", help_heading = "Merging")]
     rescore_only: bool,
+
+    /// Also look for tandem arrays with units of 10 kb and more, outside the calls
+    /// above, and write them here as JSON ({"LongArrays": [...]}). The other
+    /// outputs are not changed
+    #[arg(long, value_name = "FILE", help_heading = "Long units")]
+    long_units: Option<String>,
+    /// Shortest median period reported in --long-units
+    #[arg(long, value_name = "BP", default_value_t = ultrafast::longtan::LongOptions::default().min_period,
+          requires = "long_units", help_heading = "Long units")]
+    long_min_period: usize,
+    /// Largest distance between two matching copies, which bounds the unit length
+    #[arg(long, value_name = "BP", default_value_t = ultrafast::longtan::LongOptions::default().max_lag,
+          requires = "long_units", help_heading = "Long units")]
+    long_max_lag: usize,
+    /// Experimental: also look for long inverted repeats (an arm and its reverse
+    /// complement further on) and add them to --long-units under "InvertedRepeats",
+    /// with the repeated segments, each once with its copies, under "SegmentFamilies"
+    #[arg(long, requires = "long_units", help_heading = "Long units")]
+    long_inverted: bool,
+    /// Shortest arm of an inverted repeat reported with --long-inverted
+    #[arg(long, value_name = "BP", default_value_t = ultrafast::longtan::LongOptions::default().min_arm,
+          requires = "long_inverted", help_heading = "Long units")]
+    long_min_arm: usize,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -246,6 +269,32 @@ fn main() -> Result<()> {
         let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
         // the alignments run on -t threads, as the calls did
         rayon::ThreadPoolBuilder::new().num_threads(a.threads).build()?.install(|| h.write_bpaf(&mut w))?;
+        w.flush()?;
+    }
+    if let Some(path) = &a.long_units {
+        let lo = ultrafast::longtan::LongOptions {
+            min_period: a.long_min_period,
+            max_lag: a.long_max_lag,
+            min_arm: a.long_min_arm,
+            ..Default::default()
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(a.threads).build()?;
+        let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+        if a.long_inverted {
+            let (calls, inverted, families) = pool.install(|| h.long_arrays_and_families(&lo));
+            ultrafast::longtan::write_long_json(&mut w, &calls, Some(&inverted), Some(&families))?;
+            eprintln!(
+                "ultrafast: {} long-unit arrays, {} inverted repeats, {} segment families",
+                calls.len(),
+                inverted.len(),
+                families.len()
+            );
+        } else {
+            let calls = pool.install(|| h.long_arrays(&lo));
+            ultrafast::longtan::write_long_json(&mut w, &calls, None, None)?;
+            eprintln!("ultrafast: {} long-unit arrays", calls.len());
+        }
+        writeln!(w)?;
         w.flush()?;
     }
     Ok(())
