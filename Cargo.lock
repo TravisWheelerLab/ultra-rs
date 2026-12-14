@@ -59,6 +59,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "bpaf-format"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfa1afab53d445aac7b1764ac508d4e38f11e48d7412c4b2932611b59db29d36"
+dependencies = [
+ "rusted-zstd",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -204,6 +213,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusted-zstd"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19318484b9a84e0f0d6a118c3efd15c2ee796cda283a875bcecf2dc2f9eb0b4f"
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -268,6 +283,7 @@ name = "ultra-repeats"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "bpaf-format",
  "clap",
  "rayon",
  "serde",

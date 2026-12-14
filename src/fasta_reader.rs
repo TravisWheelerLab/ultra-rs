@@ -51,6 +51,26 @@ pub struct FASTAReader {
     /// Reading the input failed (with this message): the reader stopped
     /// there as at the end of the file, and the analysis reports it.
     pub read_error: Option<String>,
+
+    /// Every sequence read so far, in file order. Sequence before the first
+    /// header has an empty name.
+    pub sequences: Vec<SequenceRead>,
+    /// Compute each sequence's MD5 as it is read (for BPAF output).
+    pub digest: bool,
+    /// The MD5 of the sequence being read, with `digest`.
+    md5: Option<bpaf_format::SequenceMd5>,
+}
+
+/// A sequence as it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SequenceRead {
+    /// The header line, as `sequence_name`.
+    pub name: String,
+    /// The number of symbols read from it (letters and digits).
+    pub length: u64,
+    /// The MD5 of those symbols, upper-cased (SAM's `M5`), once the sequence
+    /// has been read to its end, if the reader's `digest` was set.
+    pub md5: Option<[u8; 16]>,
 }
 
 /// `std::getline(file, line, '\n')`: returns false only when nothing could be
@@ -130,6 +150,14 @@ fn pop_heap(heap: &mut [Box<SequenceWindow>]) {
 }
 
 impl FASTAReader {
+    /// Records the MD5 of the sequence just read to its end.
+    fn end_sequence(&mut self) {
+        if let (Some(h), Some(last)) = (self.md5.take(), self.sequences.last_mut()) {
+            debug_assert_eq!(h.length(), last.length);
+            last.md5 = Some(h.finish());
+        }
+    }
+
     /// Handles a line starting with `>`: the rest of the line (including any
     /// trailing `\r`) becomes the sequence name. Returns true if it was a
     /// header.
@@ -137,6 +165,11 @@ impl FASTAReader {
         // C++ `line[0]` on an empty string reads the terminating NUL.
         if self.line.first() == Some(&b'>') {
             self.sequence_name = String::from_utf8_lossy(&self.line[1..]).into_owned();
+            self.end_sequence();
+            self.sequences.push(SequenceRead { name: self.sequence_name.clone(), length: 0, md5: None });
+            if self.digest {
+                self.md5 = Some(bpaf_format::SequenceMd5::new());
+            }
             self.sequence_id += 1;
             self.symbols_read_in_seq = 0;
             self.line_place = READ_ALL;
@@ -192,8 +225,29 @@ impl FASTAReader {
 
         loop {
             if self.line_place >= 0 && self.line_place < READ_ALL {
+                let (before, from) = (self.total_seq_length, self.line_place as usize);
                 self.line_place =
                     window.read_line(&self.line, self.line_place, &mut self.total_seq_length);
+                let read = self.total_seq_length - before;
+                if read > 0 {
+                    if self.sequences.is_empty() {
+                        self.sequences.push(SequenceRead { name: String::new(), length: 0, md5: None });
+                        if self.digest {
+                            self.md5 = Some(bpaf_format::SequenceMd5::new());
+                        }
+                    }
+                    self.sequences.last_mut().expect("a sequence").length += read;
+                    if let Some(h) = self.md5.as_mut() {
+                        // the symbols read_line took: the letters and digits up to where it stopped
+                        let to = if self.line_place >= READ_ALL { self.line.len() } else { self.line_place as usize };
+                        let part = &self.line[from..to];
+                        if part.iter().all(u8::is_ascii_alphanumeric) {
+                            h.update(part);
+                        } else {
+                            h.update(&part.iter().copied().filter(u8::is_ascii_alphanumeric).collect::<Vec<u8>>());
+                        }
+                    }
+                }
 
                 // The window is full partway through the line.
                 if self.line_place >= 0 && self.line_place < READ_ALL {
@@ -223,6 +277,7 @@ impl FASTAReader {
                 if getline(&mut self.file, &mut self.line, &mut self.read_error) {
                     self.line_place = 0;
                 } else {
+                    self.end_sequence();
                     self.done_reading_file = true;
                     self.file = None;
                     break;
@@ -293,6 +348,9 @@ impl FASTAReader {
             is_reading: false,
             multithread: true,
             read_error: None,
+            sequences: Vec::new(),
+            digest: false,
+            md5: None,
         };
 
         let cap = (mx_windows.max(0) as usize) + 1;

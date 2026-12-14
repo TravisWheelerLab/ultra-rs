@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::cli::{Settings, ULTRA_VERSION_STRING};
 use crate::error::UltraError;
+use crate::fasta_reader::SequenceRead;
 use crate::file_reader::FileReader;
 use crate::mask::MRegion;
 use crate::repeat::{joint_repeat_region, repeats_overlap, RepeatRegion};
@@ -274,6 +275,7 @@ impl Ultra {
             let read_windows = settings.stream_pool_windows().min(i32::MAX as i64) as i32;
             let mut r = FileReader::new(&settings.in_file, read_windows, read_size, false)?;
             r.fasta_reader.shuffle = shuffle_sequence;
+            r.fasta_reader.digest = settings.bpaf_out;
             reader = Some(r);
         }
 
@@ -554,7 +556,9 @@ impl Ultra {
         }
 
         if flush {
+            let sequences: &[SequenceRead] = self.reader.as_ref().map_or(&[], |r| &r.fasta_reader.sequences);
             for i in 0..self.writers.len() {
+                self.writers[i].sequences_read(sequences);
                 self.writers[i].end_writer(&self.settings, &mut self.outs[i])?;
             }
         }
